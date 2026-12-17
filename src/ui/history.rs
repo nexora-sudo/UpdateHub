@@ -184,9 +184,12 @@ fn show_update_history_tab(
 
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new(format_local_datetime(entry.operated_at))
-                                            .size(11.5)
-                                            .color(palette.text_secondary),
+                                        RichText::new(format_local_datetime(
+                                            entry.operated_at,
+                                            i18n,
+                                        ))
+                                        .size(11.5)
+                                        .color(palette.text_secondary),
                                     );
                                     ui.label(RichText::new("•").color(palette.text_muted));
                                     ui.add(
@@ -319,7 +322,7 @@ fn show_scan_history_tab(ui: &mut Ui, palette: Palette, i18n: I18n, scans: &[Sca
                         |ui| {
                             ui.vertical(|ui| {
                                 ui.label(
-                                    RichText::new(format_local_datetime(scan.finished_at))
+                                    RichText::new(format_local_datetime(scan.finished_at, i18n))
                                         .size(14.0)
                                         .strong()
                                         .color(palette.text_primary),

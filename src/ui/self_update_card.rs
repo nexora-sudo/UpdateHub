@@ -465,7 +465,7 @@ fn render_state_footer(
                 RichText::new(format!(
                     "{}: {}  •  {}",
                     i18n.last_check(),
-                    format_local_datetime(*checked_at),
+                    format_local_datetime(*checked_at, i18n),
                     repo
                 ))
                 .size(11.5)

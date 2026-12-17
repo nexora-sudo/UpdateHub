@@ -142,14 +142,21 @@ pub enum SelfUpdateEvent {
     Failed(String),
 }
 
-/// Validates a GitHub `owner/repo` slug strictly to prevent URL path injection.
-pub fn validate_github_repo(repo: &str) -> Result<String, String> {
+/// Validates a GitHub `owner/repo` slug strictly and returns a localized error message if invalid.
+pub fn validate_github_repo_localized(repo: &str, i18n: I18n) -> Result<String, String> {
     let trimmed = repo.trim().trim_matches('/');
+    let format_err = || {
+        i18n.pick(
+            "Use o formato proprietario/repositorio (ex.: nexora-sudo/UpdateHub)",
+            "Use the format owner/repository (e.g., nexora-sudo/UpdateHub)",
+        )
+        .to_string()
+    };
     let Some((owner, name)) = trimmed.split_once('/') else {
-        return Err("Use the format owner/repository (e.g., updatehub-rs/updatehub)".to_string());
+        return Err(format_err());
     };
     if owner.is_empty() || name.is_empty() || name.contains('/') {
-        return Err("Use the format owner/repository (e.g., updatehub-rs/updatehub)".to_string());
+        return Err(format_err());
     }
     let valid_part = |s: &str| {
         s.len() <= 100
@@ -158,9 +165,17 @@ pub fn validate_github_repo(repo: &str) -> Result<String, String> {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
     };
     if !valid_part(owner) || !valid_part(name) {
-        return Err(format!("Invalid GitHub repository slug: '{trimmed}'"));
+        return Err(format!(
+            "{}: '{trimmed}'",
+            i18n.pick("Repositório GitHub inválido", "Invalid GitHub repository")
+        ));
     }
     Ok(format!("{owner}/{name}"))
+}
+
+/// Validates a GitHub `owner/repo` slug strictly to prevent URL path injection.
+pub fn validate_github_repo(repo: &str) -> Result<String, String> {
+    validate_github_repo_localized(repo, I18n::new(crate::utils::i18n::Language::EnUs))
 }
 
 /// Extracts clean, concise bullet items from GitHub Release markdown notes for `UPDATE LOG`.
@@ -209,13 +224,15 @@ pub fn parse_update_log(markdown: &str, i18n: I18n) -> Vec<String> {
     items
 }
 
-/// Builds a clearly labeled local preview release (`0.1.1`) for testing the self-updater UI
+/// Builds a clearly labeled local preview release (`1.1.1`) for testing the self-updater UI
 /// inside the **Experimental** channel without publishing to GitHub Releases.
 pub fn simulated_experimental_release(i18n: I18n) -> SelfUpdateRelease {
     SelfUpdateRelease {
-        version: "0.1.1".to_string(),
-        tag_name: "v0.1.1 (simulação)".to_string(),
-        title: "UpdateHub 0.1.1".to_string(),
+        version: "1.1.1".to_string(),
+        tag_name: i18n
+            .pick("v1.1.1 (simulação)", "v1.1.1 (simulation)")
+            .to_string(),
+        title: "UpdateHub 1.1.1".to_string(),
         is_prerelease: true,
         channel: SelfUpdateChannel::Experimental,
         changelog: vec![

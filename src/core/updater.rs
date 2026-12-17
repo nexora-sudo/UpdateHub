@@ -546,9 +546,10 @@ pub fn verify_upgrade_outcome(
                     false,
                     entry.version.clone(),
                     Some(format!(
-                        "{}: {} (esperado / expected: {})",
+                        "{}: {} ({}: {})",
                         i18n.pick("Versão ainda permanece em", "Installed version remains at"),
                         entry.version,
+                        i18n.pick("esperado", "expected"),
                         target_version
                     )),
                 )

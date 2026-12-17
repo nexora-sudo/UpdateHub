@@ -541,7 +541,7 @@ impl Default for AppSettings {
             log_level: "info".to_string(),
             storage_dir: crate::utils::paths::resolve_storage_dir(),
             custom_sources: Vec::new(),
-            self_update_channel: SelfUpdateChannel::Stable,
+            self_update_channel: SelfUpdateChannel::Experimental,
             self_update_repo: DEFAULT_SELF_UPDATE_REPO.to_string(),
         }
     }

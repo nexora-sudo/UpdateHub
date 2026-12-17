@@ -13,7 +13,7 @@ use crate::ui::components::controls::{
 use crate::ui::icons::Icon;
 use crate::ui::theme::Palette;
 use crate::utils::i18n::I18n;
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Utc};
 use egui::{RichText, ScrollArea, Ui};
 use std::collections::HashMap;
 
@@ -150,7 +150,7 @@ pub fn show_dashboard(
                         );
                         let last_text = stats
                             .last_scan_at
-                            .map(format_local_datetime)
+                            .map(|dt| format_local_datetime(dt, i18n))
                             .unwrap_or_else(|| i18n.never().to_string());
                         ui.label(
                             RichText::new(last_text)
@@ -169,7 +169,7 @@ pub fn show_dashboard(
                         );
                         let next_text = stats
                             .next_auto_scan_at
-                            .map(format_local_datetime)
+                            .map(|dt| format_local_datetime(dt, i18n))
                             .unwrap_or_else(|| i18n.disabled().to_string());
                         ui.label(
                             RichText::new(next_text)
@@ -335,8 +335,6 @@ pub fn show_dashboard(
     actions
 }
 
-pub fn format_local_datetime(dt: DateTime<Utc>) -> String {
-    dt.with_timezone(&Local)
-        .format("%d/%m/%Y %H:%M")
-        .to_string()
+pub fn format_local_datetime(dt: DateTime<Utc>, i18n: I18n) -> String {
+    i18n.format_local_datetime(dt)
 }

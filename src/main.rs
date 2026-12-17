@@ -10,6 +10,7 @@ use updatehub::app::UpdateHubApp;
 use updatehub::database::Database;
 use updatehub::services::logging::init_logging;
 use updatehub::ui::icons::generate_window_icon;
+use updatehub::utils::i18n::I18n;
 use updatehub::utils::paths::{database_path, resolve_storage_dir};
 
 fn main() -> Result<()> {
@@ -53,11 +54,17 @@ fn main() -> Result<()> {
         create_new.power_preference = wgpu::PowerPreference::LowPower;
     }
 
+    let window_title = format!(
+        "{} — {}",
+        updatehub::APP_NAME,
+        I18n::new(settings.language).app_tagline()
+    );
+
     let native_options = NativeOptions {
         renderer: Renderer::Wgpu,
         wgpu_options,
         viewport: egui::ViewportBuilder::default()
-            .with_title("UpdateHub — Universal Software Update Manager")
+            .with_title(window_title)
             .with_inner_size([1220.0, 760.0])
             .with_min_inner_size([920.0, 600.0])
             .with_icon(Arc::new(generate_window_icon())),

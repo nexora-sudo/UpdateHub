@@ -344,11 +344,39 @@ impl UpdateHubApp {
             return;
         }
 
+        let lang_changed = new_settings.language != self.settings.language;
+
         self.settings = new_settings.clone();
         self.settings_draft = new_settings.clone();
         self.palette = Palette::resolve(self.settings.theme);
         apply_theme(ctx, self.palette);
         let _ = self.settings_watch_tx.send(new_settings);
+
+        if lang_changed {
+            let new_i18n = self.i18n();
+            ctx.send_viewport_cmd(ViewportCommand::Title(format!(
+                "{} — {}",
+                crate::APP_NAME,
+                new_i18n.app_tagline()
+            )));
+            self.toast_banner = None;
+            self.settings_view.repo_error = None;
+            self.settings_view.source_error = None;
+
+            // Keep any active simulated update preview translated immediately upon language switch.
+            if let SelfUpdateState::UpdateAvailable {
+                release,
+                checked_at,
+            } = &self.self_update_state
+                && release.tag_name.contains("simula")
+            {
+                self.self_update_state = SelfUpdateState::UpdateAvailable {
+                    release: simulated_experimental_release(new_i18n),
+                    checked_at: *checked_at,
+                };
+            }
+        }
+
         self.settings_view.feedback_banner =
             Some((true, self.i18n().settings_saved_msg().to_string()));
     }

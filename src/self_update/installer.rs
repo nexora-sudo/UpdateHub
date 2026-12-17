@@ -57,12 +57,14 @@ impl SelfInstallError {
                 i18n.pick("Falha ao baixar o arquivo da atualização", "Failed to download update package")
             ),
             Self::ChecksumMismatch { expected, actual } => format!(
-                "{} (esperado / expected: {}..., obtido / got: {}...).",
+                "{} ({}: {}..., {}: {}...).",
                 i18n.pick(
                     "Falha na validação de integridade SHA-256 — instalação bloqueada por segurança",
                     "SHA-256 integrity verification failed — installation blocked for safety"
                 ),
+                i18n.pick("esperado", "expected"),
                 &expected[..expected.len().min(12)],
+                i18n.pick("obtido", "got"),
                 &actual[..actual.len().min(12)]
             ),
             Self::InvalidExecutable => i18n

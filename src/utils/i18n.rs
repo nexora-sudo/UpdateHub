@@ -30,8 +30,8 @@ impl Language {
 
     pub fn display_name(self) -> &'static str {
         match self {
-            Self::PtBr => "Português (Brasil)",
-            Self::EnUs => "English (US)",
+            Self::PtBr => "🇧🇷 Português (Brasil)",
+            Self::EnUs => "🇺🇸 English (United States)",
         }
     }
 }
@@ -610,7 +610,7 @@ impl I18n {
         self.pick("Ver atualização", "View update")
     }
     pub const fn self_update_simulate(&self) -> &'static str {
-        self.pick("Simular 0.1.1", "Simulate 0.1.1")
+        self.pick("Simular 1.1.1", "Simulate 1.1.1")
     }
     pub const fn self_update_modal_title(&self) -> &'static str {
         self.pick("Nova atualização do UpdateHub", "New UpdateHub Update")
@@ -620,5 +620,93 @@ impl I18n {
     }
     pub const fn self_update_later(&self) -> &'static str {
         self.pick("Mais tarde", "Later")
+    }
+
+    /// Formats a UTC timestamp in the user's local timezone using locale-appropriate conventions.
+    pub fn format_local_datetime(&self, dt: chrono::DateTime<chrono::Utc>) -> String {
+        let local = dt.with_timezone(&chrono::Local);
+        match self.lang {
+            Language::PtBr => local.format("%d/%m/%Y %H:%M").to_string(),
+            Language::EnUs => local.format("%b %d, %Y %I:%M %p").to_string(),
+        }
+    }
+
+    /// Returns a localized display string for version fields (translating `"Unknown"` cleanly).
+    pub fn display_version<'a>(&self, raw: &'a str) -> &'a str {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("unknown")
+            || trimmed.eq_ignore_ascii_case("desconhecida")
+        {
+            self.pick("Desconhecida", "Unknown")
+        } else {
+            trimmed
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_defaults_display_names_and_codes() {
+        assert_eq!(Language::default(), Language::PtBr);
+        assert_eq!(Language::PtBr.code(), "pt-BR");
+        assert_eq!(Language::EnUs.code(), "en-US");
+        assert_eq!(Language::from_code("en-US"), Language::EnUs);
+        assert_eq!(Language::from_code("pt-BR"), Language::PtBr);
+        assert_eq!(Language::from_code("unknown"), Language::PtBr);
+        assert_eq!(Language::PtBr.display_name(), "🇧🇷 Português (Brasil)");
+        assert_eq!(Language::EnUs.display_name(), "🇺🇸 English (United States)");
+    }
+
+    #[test]
+    fn english_catalog_has_no_portuguese_accent_leaks() {
+        let en = I18n::new(Language::EnUs);
+        let samples = [
+            en.app_tagline(),
+            en.nav_overview(),
+            en.nav_applications(),
+            en.nav_updates(),
+            en.nav_history(),
+            en.nav_settings(),
+            en.nav_about(),
+            en.check_for_updates(),
+            en.dashboard_title(),
+            en.dashboard_subtitle(),
+            en.apps_title(),
+            en.apps_subtitle(),
+            en.updates_title(),
+            en.updates_subtitle(),
+            en.history_title(),
+            en.history_subtitle(),
+            en.settings_title(),
+            en.settings_subtitle(),
+            en.about_title(),
+            en.about_desc(),
+            en.about_security_body(),
+            en.self_update_title(),
+            en.self_update_subtitle(),
+            en.self_update_modal_title(),
+            en.self_update_channel_label(),
+            en.self_update_later(),
+            en.self_update_simulate(),
+            en.lbl_experimental_channel(),
+            en.lbl_experimental_channel_hint(),
+            en.display_version("Unknown"),
+            en.display_version("Desconhecida"),
+        ];
+
+        for text in samples {
+            assert!(!text.is_empty());
+            assert!(
+                !text.chars().any(|c| matches!(
+                    c,
+                    'á' | 'à' | 'â' | 'ã' | 'é' | 'ê' | 'í' | 'ó' | 'ô' | 'õ' | 'ú' | 'ç'
+                )),
+                "Unexpected Portuguese character in English translation: '{text}'"
+            );
+        }
     }
 }

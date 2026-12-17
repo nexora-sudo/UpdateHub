@@ -454,7 +454,14 @@ impl Database {
         if let Some(v) = map.get("self_update_repo")
             && !v.trim().is_empty()
         {
-            settings.self_update_repo = v.trim().to_string();
+            let trimmed = v.trim();
+            // Automatically migrate the legacy placeholder repo to the official GitHub repo.
+            if trimmed.eq_ignore_ascii_case("updatehub-rs/updatehub") {
+                settings.self_update_repo =
+                    crate::self_update::DEFAULT_SELF_UPDATE_REPO.to_string();
+            } else {
+                settings.self_update_repo = trimmed.to_string();
+            }
         }
 
         Ok(settings)

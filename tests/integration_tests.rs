@@ -292,50 +292,57 @@ async fn live_windows_read_only_scan_populates_sqlite() {
 }
 
 #[test]
-fn self_updater_preserves_0_1_0_and_supports_experimental_channel_and_update_log() {
-    // Requirement 4: Application version must stay at 0.1.0
-    assert_eq!(updatehub::APP_VERSION, "0.1.0");
+fn self_updater_uses_1_1_0_experimental_and_github_repo() {
+    assert_eq!(updatehub::APP_VERSION, "1.1.0");
+    assert_eq!(
+        updatehub::self_update::DEFAULT_SELF_UPDATE_REPO,
+        "nexora-sudo/UpdateHub"
+    );
+    assert_eq!(
+        AppSettings::default().self_update_channel,
+        SelfUpdateChannel::Experimental
+    );
 
     let i18n = I18n::new(Language::PtBr);
     let releases = vec![
         GitHubReleaseDto {
-            tag_name: "v0.1.1-beta.1".to_string(),
-            name: Some("UpdateHub 0.1.1 Experimental".to_string()),
+            tag_name: "v1.1.1-beta.1".to_string(),
+            name: Some("UpdateHub 1.1.1 Experimental".to_string()),
             body: Some(
                 "## Novidades\n- Melhorias implementadas.\n- Correções realizadas.\n- Novos recursos adicionados.\n- Otimizações de desempenho."
                     .to_string(),
             ),
             draft: false,
             prerelease: true,
-            published_at: Some("2026-12-16T01:00:00Z".to_string()),
-            html_url: "https://github.com/updatehub-rs/updatehub/releases/tag/v0.1.1-beta.1"
+            published_at: Some("2026-12-17T01:00:00Z".to_string()),
+            html_url: "https://github.com/nexora-sudo/UpdateHub/releases/tag/v1.1.1-beta.1"
                 .to_string(),
             assets: vec![
                 GitHubAssetDto {
-                    name: "UpdateHub-v0.1.1-beta.1-windows-x64.zip".to_string(),
-                    browser_download_url: "https://github.com/updatehub-rs/updatehub/releases/download/v0.1.1-beta.1/UpdateHub-v0.1.1-beta.1-windows-x64.zip".to_string(),
+                    name: "UpdateHub-v1.1.1-beta.1-windows-x64.zip".to_string(),
+                    browser_download_url: "https://github.com/nexora-sudo/UpdateHub/releases/download/v1.1.1-beta.1/UpdateHub-v1.1.1-beta.1-windows-x64.zip".to_string(),
                     size: 15_400_000,
                 },
                 GitHubAssetDto {
                     name: "SHA256SUMS.txt".to_string(),
-                    browser_download_url: "https://github.com/updatehub-rs/updatehub/releases/download/v0.1.1-beta.1/SHA256SUMS.txt".to_string(),
+                    browser_download_url: "https://github.com/nexora-sudo/UpdateHub/releases/download/v1.1.1-beta.1/SHA256SUMS.txt".to_string(),
                     size: 120,
                 },
             ],
         },
         GitHubReleaseDto {
-            tag_name: "v0.1.0".to_string(),
-            name: Some("UpdateHub 0.1.0".to_string()),
-            body: Some("- Initial release".to_string()),
+            tag_name: "v1.1.0".to_string(),
+            name: Some("UpdateHub 1.1.0 Experimental".to_string()),
+            body: Some("- Experimental release".to_string()),
             draft: false,
             prerelease: false,
             published_at: None,
-            html_url: "https://github.com/updatehub-rs/updatehub/releases/tag/v0.1.0".to_string(),
+            html_url: "https://github.com/nexora-sudo/UpdateHub/releases/tag/v1.1.0".to_string(),
             assets: vec![],
         },
     ];
 
-    // Stable channel stays UpToDate on 0.1.0 when only a pre-release exists
+    // Stable channel stays UpToDate on 1.1.0 when only a pre-release exists
     let stable_check = select_best_release(
         &releases,
         updatehub::APP_VERSION,
@@ -351,8 +358,8 @@ fn self_updater_preserves_0_1_0_and_supports_experimental_channel_and_update_log
         SelfUpdateChannel::Experimental,
         i18n,
     )
-    .expect("Experimental channel must detect 0.1.1 pre-release");
-    assert_eq!(exp_release.version, "0.1.1-beta.1");
+    .expect("Experimental channel must detect 1.1.1 pre-release");
+    assert_eq!(exp_release.version, "1.1.1-beta.1");
     assert!(exp_release.is_prerelease);
     assert_eq!(
         exp_release.changelog,
@@ -371,13 +378,23 @@ fn self_updater_preserves_0_1_0_and_supports_experimental_channel_and_update_log
     };
     assert_eq!(
         state.available_release().map(|r| r.version.as_str()),
-        Some("0.1.1-beta.1")
+        Some("1.1.1-beta.1")
     );
 
     let db = Database::open_in_memory().expect("in-memory db");
+    // Verify legacy placeholder repo migrates cleanly to nexora-sudo/UpdateHub
+    let legacy_settings = AppSettings {
+        self_update_repo: "updatehub-rs/updatehub".to_string(),
+        ..Default::default()
+    };
+    db.save_settings(&legacy_settings)
+        .expect("save legacy settings");
+    let migrated = db.load_settings().expect("reload migrated settings");
+    assert_eq!(migrated.self_update_repo, "nexora-sudo/UpdateHub");
+
     let settings = AppSettings {
         self_update_channel: SelfUpdateChannel::Experimental,
-        self_update_repo: validate_github_repo("bruno/UpdateHub").expect("valid repo"),
+        self_update_repo: validate_github_repo("nexora-sudo/UpdateHub").expect("valid repo"),
         ..Default::default()
     };
     db.save_settings(&settings)
@@ -387,7 +404,7 @@ fn self_updater_preserves_0_1_0_and_supports_experimental_channel_and_update_log
         reloaded.self_update_channel,
         SelfUpdateChannel::Experimental
     );
-    assert_eq!(reloaded.self_update_repo, "bruno/UpdateHub");
+    assert_eq!(reloaded.self_update_repo, "nexora-sudo/UpdateHub");
     // Confirm third-party Updates table remains untouched (strict separation)
     assert!(db.list_updates().expect("third-party updates").is_empty());
 

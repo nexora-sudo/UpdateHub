@@ -2,7 +2,7 @@
 //! Notifications, Batch Concurrency, Logs, Storage Directory, and Custom HTTPS Sources.
 
 use crate::core::models::{AppSettings, CustomSourceConfig, ThemeMode};
-use crate::self_update::{SelfUpdateChannel, validate_github_repo};
+use crate::self_update::{SelfUpdateChannel, validate_github_repo_localized};
 use crate::ui::components::cards::{alert_banner, card_frame, page_header};
 use crate::ui::components::controls::{
     danger_button, primary_button, secondary_button, toggle_switch,
@@ -102,7 +102,7 @@ pub fn show_settings(
                     let prev = draft.language;
                     ComboBox::from_id_salt("settings_lang_combo")
                         .selected_text(draft.language.display_name())
-                        .width(190.0)
+                        .width(245.0)
                         .show_ui(ui, |ui| {
                             for lang in Language::ALL {
                                 ui.selectable_value(&mut draft.language, lang, lang.display_name());
@@ -238,7 +238,7 @@ pub fn show_settings(
                         if secondary_button(ui, palette, i18n.self_update_check_now(), true)
                             .clicked()
                         {
-                            match validate_github_repo(&draft.self_update_repo) {
+                            match validate_github_repo_localized(&draft.self_update_repo, i18n) {
                                 Ok(valid) => {
                                     draft.self_update_repo = valid;
                                     state.repo_error = None;
@@ -449,7 +449,7 @@ pub fn show_settings(
                                 );
                             }
                             Err(err) => {
-                                state.source_error = Some(err.to_string());
+                                state.source_error = Some(err.user_message(i18n));
                             }
                         }
                     }

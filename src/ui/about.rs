@@ -70,9 +70,17 @@ pub fn show_about(
                                 palette.accent,
                                 palette.accent_subtle,
                             );
+                            if self_update_channel.is_experimental() {
+                                pill_badge(
+                                    ui,
+                                    "Experimental",
+                                    palette.warning,
+                                    palette.warning_subtle,
+                                );
+                            }
                             pill_badge(
                                 ui,
-                                "100% Native Rust",
+                                i18n.pick("100% Rust Nativo", "100% Native Rust"),
                                 palette.success,
                                 palette.success_subtle,
                             );
@@ -107,7 +115,7 @@ pub fn show_about(
                     winget_status
                         .version
                         .clone()
-                        .unwrap_or_else(|| "Available".to_string())
+                        .unwrap_or_else(|| i18n.winget_ready().to_string())
                 } else {
                     i18n.winget_missing().to_string()
                 };
@@ -127,7 +135,11 @@ pub fn show_about(
                     ),
                     (
                         i18n.pick("Persistência", "Persistence"),
-                        "SQLite (rusqlite bundled, WAL)".to_string(),
+                        i18n.pick(
+                            "SQLite (rusqlite embutido, WAL)",
+                            "SQLite (bundled rusqlite, WAL)",
+                        )
+                        .to_string(),
                     ),
                     (
                         i18n.pick("Integração Windows", "Windows APIs"),
@@ -140,7 +152,8 @@ pub fn show_about(
                     ),
                     (
                         i18n.pick("Licença", "License"),
-                        "MIT Open Source License".to_string(),
+                        i18n.pick("Licença Open Source MIT", "MIT Open Source License")
+                            .to_string(),
                     ),
                 ];
 

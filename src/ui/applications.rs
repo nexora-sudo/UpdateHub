@@ -98,7 +98,7 @@ pub fn show_applications(
                 .unwrap_or_else(|| i18n.all_categories());
             ComboBox::from_id_salt("apps_category_filter")
                 .selected_text(current_cat_label)
-                .width(165.0)
+                .width(175.0)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut state.selected_category, None, i18n.all_categories());
                     for cat in AppCategory::ALL {
@@ -376,7 +376,7 @@ pub fn show_applications(
                                     );
                                     version_pill(
                                         ui,
-                                        &app.version,
+                                        i18n.display_version(&app.version),
                                         palette.text_primary,
                                         palette.bg_input,
                                     );

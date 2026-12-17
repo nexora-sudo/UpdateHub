@@ -25,6 +25,51 @@ pub enum SecurityError {
     InvalidUrl { url: String },
 }
 
+impl SecurityError {
+    /// Returns a localized user-facing validation error message.
+    pub fn user_message(&self, i18n: crate::utils::i18n::I18n) -> String {
+        match self {
+            Self::EmptyPackageId => i18n
+                .pick(
+                    "O identificador do pacote está vazio.",
+                    "Package identifier cannot be empty.",
+                )
+                .to_string(),
+            Self::PackageIdTooLong { max } => format!(
+                "{} ({max}).",
+                i18n.pick(
+                    "O identificador do pacote excede o limite permitido de caracteres",
+                    "Package identifier exceeds the maximum allowed character length"
+                )
+            ),
+            Self::InvalidPackageIdChars { id } => format!(
+                "{}: '{id}'",
+                i18n.pick(
+                    "O identificador do pacote contém caracteres não permitidos",
+                    "Package identifier contains disallowed characters"
+                )
+            ),
+            Self::PathTraversalDetected => i18n
+                .pick(
+                    "O identificador do pacote não pode conter sequências de navegação de caminho.",
+                    "Package identifier cannot contain path traversal segments.",
+                )
+                .to_string(),
+            Self::InsecureUrlScheme { url } => format!(
+                "{}: '{url}'",
+                i18n.pick(
+                    "Apenas URLs HTTPS são permitidas para fontes remotas",
+                    "Only HTTPS URLs are allowed for remote sources"
+                )
+            ),
+            Self::InvalidUrl { url } => format!(
+                "{}: '{url}'",
+                i18n.pick("URL de fonte remota inválida", "Invalid remote source URL")
+            ),
+        }
+    }
+}
+
 /// Validates a WinGet package identifier before passing it to any external process.
 ///
 /// Enforces a strict allowlist of characters (`A-Z`, `a-z`, `0-9`, `.`, `_`, `-`, `+`)
