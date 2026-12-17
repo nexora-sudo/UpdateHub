@@ -6,8 +6,8 @@ The following versions of UpdateHub are currently receiving security updates.
 
 | Version | Supported |
 | ------- | --------- |
-| 0.1.x   | :white_check_mark: |
-| < 0.1   | :x: |
+| 1.1.x   | :white_check_mark: |
+| < 0.1.0  | :x: |
 
 Security fixes will be prioritized for supported versions.
 
