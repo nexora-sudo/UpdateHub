@@ -42,40 +42,49 @@ impl SelfUpdateCheckError {
         match self {
             Self::InvalidRepository(msg) => format!(
                 "{}: {msg}",
-                i18n.pick("Repositório GitHub inválido", "Invalid GitHub repository")
+                i18n.tr(
+                    "Repositório GitHub inválido",
+                    "Invalid GitHub repository",
+                    "无效的 GitHub 仓库"
+                )
             ),
             Self::NoReleasesFound { repo } => format!(
                 "{} ({repo}).",
-                i18n.pick(
+                i18n.tr(
                     "Nenhuma release publicada foi encontrada neste repositório GitHub",
-                    "No published release was found for this GitHub repository"
+                    "No published release was found for this GitHub repository",
+                    "未在此 GitHub 仓库中找到已发布的版本"
                 )
             ),
             Self::RateLimited => i18n
-                .pick(
+                .tr(
                     "Limite de consultas da API do GitHub atingido temporariamente. Tente novamente em alguns minutos.",
                     "GitHub API rate limit temporarily reached. Please try again in a few minutes.",
+                    "已暂时达到 GitHub API 请求频率限制，请几分钟后重试。",
                 )
                 .to_string(),
             Self::Network(detail) => format!(
                 "{} ({detail})",
-                i18n.pick(
+                i18n.tr(
                     "Falha de conexão ao consultar atualizações do UpdateHub no GitHub. Verifique sua internet.",
-                    "Connection error while checking GitHub Releases for UpdateHub updates. Check your internet connection."
+                    "Connection error while checking GitHub Releases for UpdateHub updates. Check your internet connection.",
+                    "连接 GitHub Releases 检查 UpdateHub 更新失败，请检查网络连接。"
                 )
             ),
             Self::HttpStatus { status } => format!(
                 "{} (HTTP {status}).",
-                i18n.pick(
+                i18n.tr(
                     "O GitHub Releases retornou um erro inesperado",
-                    "GitHub Releases returned an unexpected error"
+                    "GitHub Releases returned an unexpected error",
+                    "GitHub Releases 返回了意外错误"
                 )
             ),
             Self::Parse(detail) => format!(
                 "{}: {detail}",
-                i18n.pick(
+                i18n.tr(
                     "Resposta inválida recebida do GitHub Releases",
-                    "Invalid response payload received from GitHub Releases"
+                    "Invalid response payload received from GitHub Releases",
+                    "收到来自 GitHub Releases 的无效响应数据"
                 )
             ),
         }

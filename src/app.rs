@@ -407,9 +407,10 @@ impl UpdateHubApp {
                 self.reload_from_db();
                 self.settings_view.feedback_banner = Some((
                     true,
-                    i18n.pick(
+                    i18n.tr(
                         "Diretório de armazenamento atualizado e banco SQLite migrado com sucesso.",
                         "Storage directory updated and SQLite database migrated successfully.",
+                        "数据存储目录已更新，SQLite 数据库迁移成功。",
                     )
                     .to_string(),
                 ));
@@ -441,12 +442,17 @@ impl UpdateHubApp {
                         send_notification(
                             &self.settings,
                             NotificationKind::UpdatesAvailable,
-                            i18n.pick("Atualizações Disponíveis", "Updates Available"),
+                            i18n.tr(
+                                "Atualizações Disponíveis",
+                                "Updates Available",
+                                "发现可用更新",
+                            ),
                             &format!(
                                 "{pending_count} {}",
-                                i18n.pick(
+                                i18n.tr(
                                     "atualização(ões) disponível(is) no UpdateHub.",
-                                    "update(s) ready to install in UpdateHub."
+                                    "update(s) ready to install in UpdateHub.",
+                                    "项更新可在 UpdateHub 中安装。"
                                 )
                             ),
                         );
@@ -454,7 +460,7 @@ impl UpdateHubApp {
                         send_notification(
                             &self.settings,
                             NotificationKind::ScanCompleted,
-                            i18n.pick("Verificação Concluída", "Scan Completed"),
+                            i18n.tr("Verificação Concluída", "Scan Completed", "扫描已完成"),
                             i18n.all_up_to_date_title(),
                         );
                     }
@@ -527,9 +533,10 @@ impl UpdateHubApp {
                             self.last_prompted_self_update = Some(prompt_key);
                         }
                         let title = if is_pre {
-                            i18n.pick(
+                            i18n.tr(
                                 "Nova versão Experimental do UpdateHub",
                                 "New Experimental UpdateHub Release",
+                                "发现 UpdateHub 新实验版",
                             )
                         } else {
                             i18n.self_update_banner_available()
@@ -794,14 +801,14 @@ impl eframe::App for UpdateHubApp {
                                         {
                                             pill_badge(
                                                 ui,
-                                                "EXPERIMENTAL",
+                                                i18n.channel_experimental_badge(),
                                                 palette.warning,
                                                 palette.warning_subtle,
                                             );
                                         } else {
                                             pill_badge(
                                                 ui,
-                                                i18n.pick("ESTÁVEL", "STABLE"),
+                                                i18n.channel_stable_badge(),
                                                 palette.success,
                                                 palette.success_subtle,
                                             );
@@ -970,9 +977,10 @@ impl eframe::App for UpdateHubApp {
                             send_test_notification(&self.settings);
                             self.settings_view.feedback_banner = Some((
                                 true,
-                                i18n.pick(
+                                i18n.tr(
                                     "Notificação de teste enviada para o Windows.",
                                     "Test notification dispatched to Windows.",
+                                    "测试通知已发送至 Windows。",
                                 )
                                 .to_string(),
                             ));

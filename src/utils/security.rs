@@ -30,41 +30,50 @@ impl SecurityError {
     pub fn user_message(&self, i18n: crate::utils::i18n::I18n) -> String {
         match self {
             Self::EmptyPackageId => i18n
-                .pick(
+                .tr(
                     "O identificador do pacote está vazio.",
                     "Package identifier cannot be empty.",
+                    "程序包标识符不能为空。",
                 )
                 .to_string(),
             Self::PackageIdTooLong { max } => format!(
                 "{} ({max}).",
-                i18n.pick(
+                i18n.tr(
                     "O identificador do pacote excede o limite permitido de caracteres",
-                    "Package identifier exceeds the maximum allowed character length"
+                    "Package identifier exceeds the maximum allowed character length",
+                    "程序包标识符超过允许的最大字符长度"
                 )
             ),
             Self::InvalidPackageIdChars { id } => format!(
                 "{}: '{id}'",
-                i18n.pick(
+                i18n.tr(
                     "O identificador do pacote contém caracteres não permitidos",
-                    "Package identifier contains disallowed characters"
+                    "Package identifier contains disallowed characters",
+                    "程序包标识符包含不允许的字符"
                 )
             ),
             Self::PathTraversalDetected => i18n
-                .pick(
+                .tr(
                     "O identificador do pacote não pode conter sequências de navegação de caminho.",
                     "Package identifier cannot contain path traversal segments.",
+                    "程序包标识符不能包含路径遍历片段。",
                 )
                 .to_string(),
             Self::InsecureUrlScheme { url } => format!(
                 "{}: '{url}'",
-                i18n.pick(
+                i18n.tr(
                     "Apenas URLs HTTPS são permitidas para fontes remotas",
-                    "Only HTTPS URLs are allowed for remote sources"
+                    "Only HTTPS URLs are allowed for remote sources",
+                    "远程来源仅允许使用 HTTPS 链接"
                 )
             ),
             Self::InvalidUrl { url } => format!(
                 "{}: '{url}'",
-                i18n.pick("URL de fonte remota inválida", "Invalid remote source URL")
+                i18n.tr(
+                    "URL de fonte remota inválida",
+                    "Invalid remote source URL",
+                    "无效的远程来源链接"
+                )
             ),
         }
     }

@@ -47,13 +47,16 @@ impl AppSource {
         match self {
             Self::WinGet => "WinGet".to_string(),
             Self::RegistryMachine => i18n
-                .pick("Registro (Sistema)", "Registry (System)")
+                .tr("Registro (Sistema)", "Registry (System)", "注册表（系统）")
                 .to_string(),
             Self::RegistryUser => i18n
-                .pick("Registro (Usuário)", "Registry (User)")
+                .tr("Registro (Usuário)", "Registry (User)", "注册表（用户）")
                 .to_string(),
             Self::Msix => "Microsoft Store / MSIX".to_string(),
-            Self::Custom(name) => format!("{} ({name})", i18n.pick("Personalizada", "Custom")),
+            Self::Custom(name) => format!(
+                "{} ({name})",
+                i18n.tr("Personalizada", "Custom", "自定义来源")
+            ),
         }
     }
 }
@@ -119,16 +122,16 @@ impl AppCategory {
 
     pub fn label(self, i18n: I18n) -> &'static str {
         match self {
-            Self::Development => i18n.pick("Desenvolvimento", "Development"),
-            Self::Browser => i18n.pick("Navegadores", "Browsers"),
-            Self::Media => i18n.pick("Mídia e Design", "Media & Design"),
-            Self::Communication => i18n.pick("Comunicação", "Communication"),
-            Self::Gaming => i18n.pick("Jogos", "Gaming"),
-            Self::Productivity => i18n.pick("Produtividade", "Productivity"),
-            Self::Utilities => i18n.pick("Utilitários", "Utilities"),
-            Self::Security => i18n.pick("Segurança", "Security"),
-            Self::Runtime => i18n.pick("Runtimes e Drivers", "Runtimes & Drivers"),
-            Self::Other => i18n.pick("Outros", "Other"),
+            Self::Development => i18n.tr("Desenvolvimento", "Development", "开发工具"),
+            Self::Browser => i18n.tr("Navegadores", "Browsers", "浏览器"),
+            Self::Media => i18n.tr("Mídia e Design", "Media & Design", "影音与设计"),
+            Self::Communication => i18n.tr("Comunicação", "Communication", "社交通讯"),
+            Self::Gaming => i18n.tr("Jogos", "Gaming", "游戏娱乐"),
+            Self::Productivity => i18n.tr("Produtividade", "Productivity", "效率办公"),
+            Self::Utilities => i18n.tr("Utilitários", "Utilities", "实用工具"),
+            Self::Security => i18n.tr("Segurança", "Security", "安全防护"),
+            Self::Runtime => i18n.tr("Runtimes e Drivers", "Runtimes & Drivers", "运行库与驱动"),
+            Self::Other => i18n.tr("Outros", "Other", "其他"),
         }
     }
 

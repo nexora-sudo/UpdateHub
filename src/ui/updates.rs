@@ -314,9 +314,10 @@ pub fn show_updates(
                                     if cancel_btn.clicked() {
                                         actions.cancel_update = Some(upd.app_id.clone());
                                     } else if !can_cancel {
-                                        cancel_btn.on_disabled_hover_text(i18n.pick(
+                                        cancel_btn.on_disabled_hover_text(i18n.tr(
                                             "Não é seguro cancelar enquanto o instalador grava alterações no sistema.",
                                             "Cancellation is disabled while the installer is committing changes to Windows.",
+                                            "安装程序正在向 Windows 写入更改，此时无法安全取消。",
                                         ));
                                     }
                                     fluent_spinner(ui, 16.0, palette.accent);

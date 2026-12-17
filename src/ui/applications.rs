@@ -304,9 +304,10 @@ pub fn show_applications(
                                         let uninstall_tip = if app.can_uninstall {
                                             i18n.uninstall()
                                         } else {
-                                            i18n.pick(
+                                            i18n.tr(
                                                 "Método confiável de desinstalação indisponível",
                                                 "No reliable uninstall method available",
+                                                "未找到可靠的卸载方式",
                                             )
                                         };
                                         if icon_action_button(

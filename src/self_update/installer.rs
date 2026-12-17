@@ -43,39 +43,54 @@ impl SelfInstallError {
     pub fn user_message(&self, i18n: I18n) -> String {
         match self {
             Self::MissingAsset => i18n
-                .pick(
+                .tr(
                     "Esta release no GitHub não possui um pacote Windows x64 (.zip ou .exe) anexado.",
                     "This GitHub release does not include a downloadable Windows x64 (.zip or .exe) asset.",
+                    "此 GitHub 版本未附带可下载的 Windows x64 安装包（.zip 或 .exe）。",
                 )
                 .to_string(),
             Self::InsecureUrl(u) => format!(
                 "{}: {u}",
-                i18n.pick("URL de download rejeitada por segurança", "Download URL rejected for security")
+                i18n.tr(
+                    "URL de download rejeitada por segurança",
+                    "Download URL rejected for security",
+                    "出于安全原因已拒绝该下载链接"
+                )
             ),
             Self::DownloadFailed(detail) => format!(
                 "{}: {detail}",
-                i18n.pick("Falha ao baixar o arquivo da atualização", "Failed to download update package")
+                i18n.tr(
+                    "Falha ao baixar o arquivo da atualização",
+                    "Failed to download update package",
+                    "下载更新包失败"
+                )
             ),
             Self::ChecksumMismatch { expected, actual } => format!(
                 "{} ({}: {}..., {}: {}...).",
-                i18n.pick(
+                i18n.tr(
                     "Falha na validação de integridade SHA-256 — instalação bloqueada por segurança",
-                    "SHA-256 integrity verification failed — installation blocked for safety"
+                    "SHA-256 integrity verification failed — installation blocked for safety",
+                    "SHA-256 完整性校验失败 — 出于安全原因已阻止安装"
                 ),
-                i18n.pick("esperado", "expected"),
+                i18n.tr("esperado", "expected", "预期值"),
                 &expected[..expected.len().min(12)],
-                i18n.pick("obtido", "got"),
+                i18n.tr("obtido", "got", "实际值"),
                 &actual[..actual.len().min(12)]
             ),
             Self::InvalidExecutable => i18n
-                .pick(
+                .tr(
                     "O arquivo baixado não contém um executável Windows válido (assinatura PE ausente).",
                     "Downloaded package does not contain a valid Windows executable (missing PE header).",
+                    "下载的文件不包含有效的 Windows 可执行程序（缺少 PE 文件头）。",
                 )
                 .to_string(),
             Self::Io(detail) => format!(
                 "{}: {detail}",
-                i18n.pick("Erro de arquivo ao preparar a atualização", "Filesystem error while staging update")
+                i18n.tr(
+                    "Erro de arquivo ao preparar a atualização",
+                    "Filesystem error while staging update",
+                    "准备更新文件时发生文件系统错误"
+                )
             ),
         }
     }

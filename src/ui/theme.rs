@@ -106,11 +106,13 @@ impl Palette {
     }
 }
 
-/// Loads native Windows 11 typography (`Segoe UI` + `Cascadia Mono` / `Consolas`) into egui
+/// Loads native Windows 11 typography (`Segoe UI` + `Cascadia Mono` / `Consolas`)
+/// plus Simplified Chinese CJK fallback (`Microsoft YaHei UI` / `SimHei` / `SimSun`) into egui
 /// with graceful fallback to default fonts.
 pub fn configure_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
+    let mut prop_loaded = false;
     let proportional_candidates = [
         "C:\\Windows\\Fonts\\segoeui.ttf",
         "C:\\Windows\\Fonts\\segoeuiv.ttf",
@@ -126,10 +128,12 @@ pub fn configure_fonts(ctx: &egui::Context) {
                 .entry(FontFamily::Proportional)
                 .or_default()
                 .insert(0, "segoe_ui".to_string());
+            prop_loaded = true;
             break;
         }
     }
 
+    let mut mono_loaded = false;
     let mono_candidates = [
         "C:\\Windows\\Fonts\\CascadiaMono.ttf",
         "C:\\Windows\\Fonts\\consola.ttf",
@@ -145,6 +149,36 @@ pub fn configure_fonts(ctx: &egui::Context) {
                 .entry(FontFamily::Monospace)
                 .or_default()
                 .insert(0, "win_mono".to_string());
+            mono_loaded = true;
+            break;
+        }
+    }
+
+    // Simplified Chinese (CJK) system font fallback so all zh-CN characters render crisply
+    // in both Proportional and Monospace text without missing-glyph boxes.
+    // `msyh.ttc` index 1 is Microsoft YaHei UI (Windows 10/11 Fluent UI CJK font).
+    let cjk_candidates: [(&str, u32); 5] = [
+        ("C:\\Windows\\Fonts\\msyh.ttc", 1),
+        ("C:\\Windows\\Fonts\\msyh.ttc", 0),
+        ("C:\\Windows\\Fonts\\simhei.ttf", 0),
+        ("C:\\Windows\\Fonts\\Deng.ttf", 0),
+        ("C:\\Windows\\Fonts\\simsun.ttc", 0),
+    ];
+    for (path, face_index) in cjk_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            let mut font_data = FontData::from_owned(bytes);
+            font_data.index = face_index;
+            fonts
+                .font_data
+                .insert("win_cjk".to_string(), Arc::new(font_data));
+
+            let prop_family = fonts.families.entry(FontFamily::Proportional).or_default();
+            let prop_pos = usize::from(prop_loaded).min(prop_family.len());
+            prop_family.insert(prop_pos, "win_cjk".to_string());
+
+            let mono_family = fonts.families.entry(FontFamily::Monospace).or_default();
+            let mono_pos = usize::from(mono_loaded).min(mono_family.len());
+            mono_family.insert(mono_pos, "win_cjk".to_string());
             break;
         }
     }

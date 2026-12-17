@@ -52,9 +52,10 @@ pub fn send_test_notification(settings: &AppSettings) {
         settings,
         NotificationKind::Test,
         "UpdateHub",
-        i18n.pick(
+        i18n.tr(
             "Notificações nativas do Windows estão configuradas e funcionando corretamente.",
             "Native Windows notifications are configured and working properly.",
+            "Windows 原生通知已正确配置并正常运行。",
         ),
     );
 }

@@ -63,67 +63,80 @@ impl WinGetError {
     pub fn user_message(&self, i18n: I18n) -> String {
         match self {
             Self::NotInstalled => i18n
-                .pick(
+                .tr(
                     "WinGet não está instalado neste sistema. Instale o 'Instalador de Aplicativo' na Microsoft Store.",
                     "WinGet is not installed on this system. Install 'App Installer' from the Microsoft Store.",
+                    "此系统尚未安装 WinGet。请前往 Microsoft Store 安装“应用安装程序”。",
                 )
                 .to_string(),
             Self::InvalidPackageId(id) => format!(
                 "{}: {id}",
-                i18n.pick("Identificador de pacote inválido", "Invalid package identifier")
+                i18n.tr(
+                    "Identificador de pacote inválido",
+                    "Invalid package identifier",
+                    "无效的程序包标识符"
+                )
             ),
             Self::PackageNotFound(id) => format!(
                 "{} ({id}).",
-                i18n.pick(
+                i18n.tr(
                     "Pacote não encontrado nos repositórios oficiais do WinGet",
-                    "Package was not found in official WinGet repositories"
+                    "Package was not found in official WinGet repositories",
+                    "未在 WinGet 官方源中找到该程序包"
                 )
             ),
             Self::NetworkFailure(detail) => format!(
                 "{} ({detail})",
-                i18n.pick(
+                i18n.tr(
                     "Falha de conexão ao consultar ou baixar do WinGet. Verifique sua internet.",
-                    "Network failure while reaching WinGet. Check your internet connection."
+                    "Network failure while reaching WinGet. Check your internet connection.",
+                    "访问或下载 WinGet 时发生网络错误，请检查网络连接。"
                 )
             ),
             Self::HashMismatch(id) => format!(
                 "{} ({id}).",
-                i18n.pick(
+                i18n.tr(
                     "Assinatura/hash do instalador não corresponde ao manifesto oficial — atualização bloqueada por segurança",
-                    "Installer hash did not match the official manifest — update aborted for security"
+                    "Installer hash did not match the official manifest — update aborted for security",
+                    "安装程序哈希与官方清单不匹配 — 出于安全原因已中止更新"
                 )
             ),
             Self::IncompatiblePackage(id) => format!(
                 "{} ({id}).",
-                i18n.pick(
+                i18n.tr(
                     "Pacote incompatível com esta arquitetura ou versão do Windows",
-                    "Package is incompatible with this system architecture or Windows version"
+                    "Package is incompatible with this system architecture or Windows version",
+                    "该程序包与当前系统架构或 Windows 版本不兼容"
                 )
             ),
             Self::ElevationRequired(id) => format!(
                 "{} ({id}).",
-                i18n.pick(
+                i18n.tr(
                     "Esta atualização exige privilégios de administrador (UAC). Execute como administrador ou aceite o prompt do Windows",
-                    "This update requires administrator privileges (UAC). Run as administrator or approve the Windows prompt"
+                    "This update requires administrator privileges (UAC). Run as administrator or approve the Windows prompt",
+                    "此更新需要管理员权限 (UAC)。请以管理员身份运行或允许 Windows 权限提示"
                 )
             ),
             Self::PackageInUse(id) => format!(
                 "{} ({id}).",
-                i18n.pick(
+                i18n.tr(
                     "O aplicativo está em execução no momento. Feche-o antes de atualizar",
-                    "The application is currently running. Close it before retrying the update"
+                    "The application is currently running. Close it before retrying the update",
+                    "该应用程序正在运行中，请先关闭后再重试更新"
                 )
             ),
             Self::InstallerBusy => i18n
-                .pick(
+                .tr(
                     "Outro instalador do Windows já está em andamento. Aguarde concluir e tente novamente.",
                     "Another Windows installer is currently running. Wait for it to finish and retry.",
+                    "另一个 Windows 安装程序正在运行，请等待其完成后重试。",
                 )
                 .to_string(),
             Self::Cancelled => i18n
-                .pick(
+                .tr(
                     "Operação cancelada pelo usuário.",
                     "Operation cancelled by the user.",
+                    "操作已由用户取消。",
                 )
                 .to_string(),
             Self::CommandFailed { code, detail } => {
@@ -132,7 +145,11 @@ impl WinGetError {
                     .unwrap_or_else(|| "N/A".to_string());
                 format!(
                     "{} ({code_str}): {detail}",
-                    i18n.pick("Erro durante a instalação via WinGet", "WinGet installation error")
+                    i18n.tr(
+                        "Erro durante a instalação via WinGet",
+                        "WinGet installation error",
+                        "通过 WinGet 安装时出错"
+                    )
                 )
             }
         }

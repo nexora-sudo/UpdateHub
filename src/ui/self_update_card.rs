@@ -266,11 +266,16 @@ pub fn show_self_update_modal(
 
 fn channel_badge(ui: &mut Ui, palette: Palette, i18n: I18n, is_experimental: bool) {
     if is_experimental {
-        pill_badge(ui, "EXPERIMENTAL", palette.warning, palette.warning_subtle);
+        pill_badge(
+            ui,
+            i18n.channel_experimental_badge(),
+            palette.warning,
+            palette.warning_subtle,
+        );
     } else {
         pill_badge(
             ui,
-            i18n.pick("ESTÁVEL", "STABLE"),
+            i18n.channel_stable_badge(),
             palette.success,
             palette.success_subtle,
         );

@@ -102,7 +102,7 @@ pub fn show_settings(
                     let prev = draft.language;
                     ComboBox::from_id_salt("settings_lang_combo")
                         .selected_text(draft.language.display_name())
-                        .width(245.0)
+                        .width(280.0)
                         .show_ui(ui, |ui| {
                             for lang in Language::ALL {
                                 ui.selectable_value(&mut draft.language, lang, lang.display_name());
@@ -126,12 +126,21 @@ pub fn show_settings(
 
                 ui.add_space(8.0);
                 let interval_options: &[(u32, &str)] = &[
-                    (30, i18n.pick("A cada 30 minutos", "Every 30 minutes")),
-                    (60, i18n.pick("A cada 1 hora", "Every 1 hour")),
-                    (180, i18n.pick("A cada 3 horas", "Every 3 hours")),
-                    (360, i18n.pick("A cada 6 horas", "Every 6 hours")),
-                    (720, i18n.pick("A cada 12 horas", "Every 12 hours")),
-                    (1440, i18n.pick("Diariamente (24 horas)", "Daily (24 hours)")),
+                    (
+                        30,
+                        i18n.tr("A cada 30 minutos", "Every 30 minutes", "每 30 分钟"),
+                    ),
+                    (60, i18n.tr("A cada 1 hora", "Every 1 hour", "每 1 小时")),
+                    (180, i18n.tr("A cada 3 horas", "Every 3 hours", "每 3 小时")),
+                    (360, i18n.tr("A cada 6 horas", "Every 6 hours", "每 6 小时")),
+                    (
+                        720,
+                        i18n.tr("A cada 12 horas", "Every 12 hours", "每 12 小时"),
+                    ),
+                    (
+                        1440,
+                        i18n.tr("Diariamente (24 horas)", "Daily (24 hours)", "每天（24 小时）"),
+                    ),
                 ];
                 let current_interval_label = interval_options
                     .iter()
@@ -252,7 +261,11 @@ pub fn show_settings(
                         }
                         ui.add(
                             TextEdit::singleline(&mut draft.self_update_repo)
-                                .hint_text("owner/repository")
+                                .hint_text(i18n.tr(
+                                    "proprietario/repositorio",
+                                    "owner/repository",
+                                    "所有者/仓库名",
+                                ))
                                 .desired_width(220.0),
                         );
                     });
@@ -359,9 +372,10 @@ pub fn show_settings(
             // 6. Custom HTTPS Metadata Feeds
             settings_section(ui, palette, i18n.sec_custom_sources(), |ui| {
                 ui.label(
-                    RichText::new(i18n.pick(
+                    RichText::new(i18n.tr(
                         "Adicione feeds HTTPS JSON opcionais para consultar novas versões de fontes futuras (somente metadados — nenhum executável externo é baixado).",
                         "Add optional HTTPS JSON feeds to detect versions from future sources (metadata only — no external executables are ever downloaded).",
+                        "添加可选的 HTTPS JSON 元数据源以检测更多软件的新版本（仅读取版本元数据 — 绝不会下载外部可执行文件）。",
                     ))
                     .size(12.0)
                     .color(palette.text_secondary),
@@ -395,8 +409,13 @@ pub fn show_settings(
                             });
                         },
                         |ui| {
-                            if danger_button(ui, palette, i18n.pick("Remover", "Remove"), true)
-                                .clicked()
+                            if danger_button(
+                                ui,
+                                palette,
+                                i18n.tr("Remover", "Remove", "移除"),
+                                true,
+                            )
+                            .clicked()
                             {
                                 remove_idx = Some(idx);
                             }
@@ -416,7 +435,7 @@ pub fn show_settings(
                 ui.horizontal_wrapped(|ui| {
                     ui.add(
                         TextEdit::singleline(&mut state.new_source_name)
-                            .hint_text(i18n.pick("Nome da fonte", "Source name"))
+                            .hint_text(i18n.tr("Nome da fonte", "Source name", "来源名称"))
                             .desired_width(150.0),
                     );
                     ui.add(
@@ -424,7 +443,8 @@ pub fn show_settings(
                             .hint_text("https://example.com/updates.json")
                             .desired_width(280.0),
                     );
-                    if secondary_button(ui, palette, i18n.pick("Adicionar", "Add"), true).clicked()
+                    if secondary_button(ui, palette, i18n.tr("Adicionar", "Add", "添加"), true)
+                        .clicked()
                     {
                         let name = state.new_source_name.trim().to_string();
                         match validate_https_url(&state.new_source_url) {
@@ -441,9 +461,10 @@ pub fn show_settings(
                             }
                             Ok(_) => {
                                 state.source_error = Some(
-                                    i18n.pick(
+                                    i18n.tr(
                                         "Informe um nome para a fonte.",
                                         "Please enter a name for the source.",
+                                        "请输入该来源的名称。",
                                     )
                                     .to_string(),
                                 );

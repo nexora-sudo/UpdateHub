@@ -254,9 +254,10 @@ async fn execute_single_update(
     // Security check: only WinGet updates with strictly validated package IDs are executed.
     if upd.source != AppSource::WinGet {
         let msg = i18n
-            .pick(
+            .tr(
                 "Fontes personalizadas fornecem apenas metadados de versão; atualize pelo instalador oficial do fabricante.",
                 "Custom sources provide version metadata only; please update via the vendor's official installer.",
+                "自定义来源仅提供版本元数据；请通过软件官方安装程序进行更新。",
             )
             .to_string();
         progress.status = UpdateStatus::Failed;
@@ -338,9 +339,10 @@ async fn execute_single_update(
             progress.status = UpdateStatus::Verifying;
             progress.progress_fraction = Some(0.92);
             progress.stage_message = i18n
-                .pick(
+                .tr(
                     "Verificando versão instalada após atualização...",
                     "Verifying installed version after update...",
+                    "正在验证更新后的已安装版本...",
                 )
                 .to_string();
             emit(&progress);
@@ -409,16 +411,17 @@ async fn execute_single_update(
                 send_notification(
                     &settings,
                     NotificationKind::UpdateSucceeded,
-                    i18n.pick("Atualização Concluída", "Update Completed"),
+                    i18n.tr("Atualização Concluída", "Update Completed", "更新已完成"),
                     &format!("{} → {}", upd.app_name, final_version),
                 );
                 info!(package = %upd.package_id, version = %final_version, "Verified successful update");
                 UpdateOutcome::Success
             } else {
                 let err_msg = verify_note.unwrap_or_else(|| {
-                    i18n.pick(
+                    i18n.tr(
                         "O instalador terminou sem erro, mas a versão instalada não mudou na verificação posterior.",
                         "Installer exited without error, but post-update verification showed the installed version did not change.",
+                        "安装程序虽未报错退出，但更新后验证显示已安装版本未发生变化。",
                     )
                     .to_string()
                 });
@@ -443,9 +446,10 @@ async fn execute_single_update(
                 send_notification(
                     &settings,
                     NotificationKind::UpdateFailed,
-                    i18n.pick(
+                    i18n.tr(
                         "Falha na Verificação da Atualização",
                         "Update Verification Failed",
+                        "更新验证失败",
                     ),
                     &format!("{}: {}", upd.app_name, err_msg),
                 );
@@ -503,7 +507,7 @@ async fn execute_single_update(
             send_notification(
                 &settings,
                 NotificationKind::UpdateFailed,
-                i18n.pick("Falha durante Atualização", "Update Failed"),
+                i18n.tr("Falha durante Atualização", "Update Failed", "更新失败"),
                 &format!("{}: {}", upd.app_name, user_msg),
             );
             UpdateOutcome::Failed
@@ -524,9 +528,10 @@ pub fn verify_upgrade_outcome(
             true,
             target_version.to_string(),
             Some(
-                i18n.pick(
+                i18n.tr(
                     "Atualização concluída (reinicialização do Windows recomendada).",
                     "Update completed (Windows reboot recommended).",
+                    "更新已完成（建议重启 Windows）。",
                 )
                 .to_string(),
             ),
@@ -547,9 +552,13 @@ pub fn verify_upgrade_outcome(
                     entry.version.clone(),
                     Some(format!(
                         "{}: {} ({}: {})",
-                        i18n.pick("Versão ainda permanece em", "Installed version remains at"),
+                        i18n.tr(
+                            "Versão ainda permanece em",
+                            "Installed version remains at",
+                            "当前已安装版本仍为"
+                        ),
                         entry.version,
-                        i18n.pick("esperado", "expected"),
+                        i18n.tr("esperado", "expected", "预期版本"),
                         target_version
                     )),
                 )
@@ -561,9 +570,10 @@ pub fn verify_upgrade_outcome(
             true,
             target_version.to_string(),
             Some(
-                i18n.pick(
+                i18n.tr(
                     "Concluída (recomendado executar nova verificação para confirmar o catálogo).",
                     "Completed (run a quick refresh to confirm catalog metadata).",
+                    "已完成（建议重新检查更新以刷新软件目录信息）。",
                 )
                 .to_string(),
             ),
@@ -576,9 +586,10 @@ pub async fn run_safe_uninstall(app: &Application, i18n: I18n) -> Result<String>
     if !app.can_uninstall {
         anyhow::bail!(
             "{}",
-            i18n.pick(
+            i18n.tr(
                 "Nenhum método confiável de desinstalação foi identificado para este aplicativo.",
-                "No reliable uninstall method was identified for this application."
+                "No reliable uninstall method was identified for this application.",
+                "未找到此应用程序的可靠卸载方式。"
             )
         );
     }
@@ -591,9 +602,10 @@ pub async fn run_safe_uninstall(app: &Application, i18n: I18n) -> Result<String>
             .await
             .map_err(|e| anyhow::anyhow!(e.user_message(i18n)))?;
         return Ok(i18n
-            .pick(
+            .tr(
                 "Desinstalação concluída via WinGet.",
                 "Uninstallation completed via WinGet.",
+                "已通过 WinGet 完成卸载。",
             )
             .to_string());
     }
@@ -604,9 +616,10 @@ pub async fn run_safe_uninstall(app: &Application, i18n: I18n) -> Result<String>
         .or(app.quiet_uninstall_command.as_deref())
         .context("Missing uninstall command")?;
 
-    let (exe, args) = parse_safe_uninstall_command(raw_cmd).context(i18n.pick(
+    let (exe, args) = parse_safe_uninstall_command(raw_cmd).context(i18n.tr(
         "O comando de desinstalação do Registro não passou na validação de segurança.",
         "Registry uninstall command did not pass safety validation.",
+        "注册表中的卸载命令未通过安全校验。",
     ))?;
 
     info!(exe = %exe, args = ?args, "Launching verified native uninstaller");
@@ -618,25 +631,28 @@ pub async fn run_safe_uninstall(app: &Application, i18n: I18n) -> Result<String>
 
     if status.success() || status.code() == Some(3010) {
         Ok(i18n
-            .pick(
+            .tr(
                 "Desinstalador concluído com sucesso.",
                 "Uninstaller completed successfully.",
+                "卸载程序已成功完成。",
             )
             .to_string())
     } else if status.code() == Some(1602) {
         anyhow::bail!(
             "{}",
-            i18n.pick(
+            i18n.tr(
                 "Desinstalação cancelada pelo usuário.",
-                "Uninstallation cancelled by user."
+                "Uninstallation cancelled by user.",
+                "卸载已由用户取消。"
             )
         );
     } else {
         anyhow::bail!(
             "{} ({:?})",
-            i18n.pick(
+            i18n.tr(
                 "Desinstalador encerrou com código de erro",
-                "Uninstaller exited with error code"
+                "Uninstaller exited with error code",
+                "卸载程序异常退出，错误代码"
             ),
             status.code()
         );

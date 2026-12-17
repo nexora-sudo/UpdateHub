@@ -109,7 +109,7 @@ pub fn show_sidebar(
                         .inner_margin(Margin::symmetric(5, 1))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("EXPERIMENTAL")
+                                RichText::new(i18n.channel_experimental_badge())
                                     .size(9.5)
                                     .strong()
                                     .color(palette.warning),

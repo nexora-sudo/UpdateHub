@@ -41,8 +41,8 @@ impl SelfUpdateChannel {
 
     pub fn display_label(self, i18n: I18n) -> &'static str {
         match self {
-            Self::Stable => i18n.pick("Estável", "Stable"),
-            Self::Experimental => i18n.pick("Experimental", "Experimental"),
+            Self::Stable => i18n.tr("Estável", "Stable", "稳定版"),
+            Self::Experimental => i18n.tr("Experimental", "Experimental", "实验版"),
         }
     }
 
@@ -146,9 +146,10 @@ pub enum SelfUpdateEvent {
 pub fn validate_github_repo_localized(repo: &str, i18n: I18n) -> Result<String, String> {
     let trimmed = repo.trim().trim_matches('/');
     let format_err = || {
-        i18n.pick(
+        i18n.tr(
             "Use o formato proprietario/repositorio (ex.: nexora-sudo/UpdateHub)",
             "Use the format owner/repository (e.g., nexora-sudo/UpdateHub)",
+            "请使用 所有者/仓库名 格式（例如：nexora-sudo/UpdateHub）",
         )
         .to_string()
     };
@@ -167,7 +168,11 @@ pub fn validate_github_repo_localized(repo: &str, i18n: I18n) -> Result<String, 
     if !valid_part(owner) || !valid_part(name) {
         return Err(format!(
             "{}: '{trimmed}'",
-            i18n.pick("Repositório GitHub inválido", "Invalid GitHub repository")
+            i18n.tr(
+                "Repositório GitHub inválido",
+                "Invalid GitHub repository",
+                "无效的 GitHub 仓库"
+            )
         ));
     }
     Ok(format!("{owner}/{name}"))
@@ -213,9 +218,10 @@ pub fn parse_update_log(markdown: &str, i18n: I18n) -> Vec<String> {
 
     if items.is_empty() {
         items.push(
-            i18n.pick(
+            i18n.tr(
                 "Melhorias gerais de estabilidade, desempenho e segurança.",
                 "General stability, performance, and security improvements.",
+                "常规稳定性、性能及安全性改进。",
             )
             .to_string(),
         );
@@ -230,27 +236,48 @@ pub fn simulated_experimental_release(i18n: I18n) -> SelfUpdateRelease {
     SelfUpdateRelease {
         version: "1.1.1".to_string(),
         tag_name: i18n
-            .pick("v1.1.1 (simulação)", "v1.1.1 (simulation)")
+            .tr(
+                "v1.1.1 (simulação)",
+                "v1.1.1 (simulation)",
+                "v1.1.1（本地模拟）",
+            )
             .to_string(),
         title: "UpdateHub 1.1.1".to_string(),
         is_prerelease: true,
         channel: SelfUpdateChannel::Experimental,
         changelog: vec![
-            i18n.pick("Melhorias implementadas.", "Improvements implemented.")
-                .to_string(),
-            i18n.pick("Correções realizadas.", "Bug fixes applied.")
-                .to_string(),
-            i18n.pick("Novos recursos adicionados.", "New features added.")
-                .to_string(),
-            i18n.pick("Otimizações de desempenho.", "Performance optimizations.")
-                .to_string(),
+            i18n.tr(
+                "Melhorias implementadas.",
+                "Improvements implemented.",
+                "已完成功能改进与体验优化。",
+            )
+            .to_string(),
+            i18n.tr(
+                "Correções realizadas.",
+                "Bug fixes applied.",
+                "已修复已知问题。",
+            )
+            .to_string(),
+            i18n.tr(
+                "Novos recursos adicionados.",
+                "New features added.",
+                "已新增实用功能。",
+            )
+            .to_string(),
+            i18n.tr(
+                "Otimizações de desempenho.",
+                "Performance optimizations.",
+                "已提升运行与渲染性能。",
+            )
+            .to_string(),
         ],
         published_at: Some(Utc::now().to_rfc3339()),
         html_url: String::new(),
         asset_name: Some(
-            i18n.pick(
+            i18n.tr(
                 "Simulação local (nenhum download será feito)",
                 "Local preview (no download will be performed)",
+                "本地模拟预览（不会执行实际下载）",
             )
             .to_string(),
         ),

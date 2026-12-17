@@ -128,6 +128,18 @@ fn end_to_end_database_persistence_across_reopen() {
     assert_eq!(reopened.list_update_history(10).expect("history").len(), 1);
     assert_eq!(reopened.list_scan_history(10).expect("scans").len(), 1);
     assert!(reopened.last_scan_time().expect("last scan").is_some());
+
+    // Switch to Simplified Chinese (zh-CN), save, close, and reopen to verify persistence
+    let mut zh_settings = loaded_settings;
+    zh_settings.language = Language::ZhCn;
+    reopened
+        .save_settings(&zh_settings)
+        .expect("save zh-CN settings");
+    drop(reopened);
+
+    let reopened_zh = Database::open(&db_path).expect("reopen db for zh-CN");
+    let loaded_zh = reopened_zh.load_settings().expect("load zh-CN settings");
+    assert_eq!(loaded_zh.language, Language::ZhCn);
 }
 
 #[test]

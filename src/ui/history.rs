@@ -345,7 +345,7 @@ fn show_scan_history_tab(ui: &mut Ui, palette: Palette, i18n: I18n, scans: &[Sca
                             if scan.winget_available {
                                 pill_badge(
                                     ui,
-                                    "WinGet OK",
+                                    i18n.tr("WinGet OK", "WinGet OK", "WinGet 正常"),
                                     palette.success,
                                     palette.success_subtle,
                                 );

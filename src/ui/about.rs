@@ -73,14 +73,14 @@ pub fn show_about(
                             if self_update_channel.is_experimental() {
                                 pill_badge(
                                     ui,
-                                    "Experimental",
+                                    i18n.channel_experimental_label(),
                                     palette.warning,
                                     palette.warning_subtle,
                                 );
                             }
                             pill_badge(
                                 ui,
-                                i18n.pick("100% Rust Nativo", "100% Native Rust"),
+                                i18n.tr("100% Rust Nativo", "100% Native Rust", "100% 原生 Rust"),
                                 palette.success,
                                 palette.success_subtle,
                             );
@@ -122,38 +122,43 @@ pub fn show_about(
 
                 let rows = [
                     (
-                        i18n.pick("Plataforma", "Platform"),
+                        i18n.tr("Plataforma", "Platform", "运行平台"),
                         format!("Windows ({})", std::env::consts::ARCH),
                     ),
                     (
-                        i18n.pick("Interface & GPU", "UI & GPU Renderer"),
+                        i18n.tr("Interface & GPU", "UI & GPU Renderer", "界面与 GPU 渲染"),
                         format!("egui + eframe + wgpu ({gpu_renderer_info})"),
                     ),
                     (
-                        i18n.pick("Runtime Assíncrono", "Async Runtime"),
+                        i18n.tr("Runtime Assíncrono", "Async Runtime", "异步运行时"),
                         "Tokio + Reqwest (Schannel TLS)".to_string(),
                     ),
                     (
-                        i18n.pick("Persistência", "Persistence"),
-                        i18n.pick(
+                        i18n.tr("Persistência", "Persistence", "数据持久化"),
+                        i18n.tr(
                             "SQLite (rusqlite embutido, WAL)",
                             "SQLite (bundled rusqlite, WAL)",
+                            "SQLite（内置 rusqlite，WAL 模式）",
                         )
                         .to_string(),
                     ),
                     (
-                        i18n.pick("Integração Windows", "Windows APIs"),
+                        i18n.tr("Integração Windows", "Windows APIs", "Windows 集成"),
                         "windows-rs (Registry + WinRT Toast)".to_string(),
                     ),
                     ("WinGet", winget_ver),
                     (
-                        i18n.pick("Diretório de Dados", "Data Directory"),
+                        i18n.tr("Diretório de Dados", "Data Directory", "数据目录"),
                         storage_dir.display().to_string(),
                     ),
                     (
-                        i18n.pick("Licença", "License"),
-                        i18n.pick("Licença Open Source MIT", "MIT Open Source License")
-                            .to_string(),
+                        i18n.tr("Licença", "License", "开源协议"),
+                        i18n.tr(
+                            "Licença Open Source MIT",
+                            "MIT Open Source License",
+                            "MIT 开源协议",
+                        )
+                        .to_string(),
                     ),
                 ];
 
