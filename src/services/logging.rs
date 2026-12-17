@@ -1,0 +1,88 @@
+//! Structured diagnostics and rotating file logging via `tracing`.
+
+use crate::utils::paths::logs_dir;
+use anyhow::{Context, Result};
+use chrono::Local;
+use std::fs::OpenOptions;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+
+#[derive(Clone)]
+struct SharedFileWriter {
+    file: Arc<Mutex<std::fs::File>>,
+}
+
+struct GuardedWriter<'a> {
+    guard: std::sync::MutexGuard<'a, std::fs::File>,
+}
+
+impl std::io::Write for GuardedWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.guard.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.guard.flush()
+    }
+}
+
+impl<'a> MakeWriter<'a> for SharedFileWriter {
+    type Writer = GuardedWriter<'a>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        GuardedWriter {
+            guard: self.file.lock().expect("log file mutex poisoned"),
+        }
+    }
+}
+
+/// Initializes structured tracing to both stderr (during dev) and a daily log file
+/// inside `<storage_dir>/logs/updatehub-YYYY-MM-DD.log`.
+pub fn init_logging(storage_dir: &Path, level: &str) -> Result<std::path::PathBuf> {
+    let dir = logs_dir(storage_dir);
+    std::fs::create_dir_all(&dir)
+        .with_context(|| format!("Failed to create logs directory {}", dir.display()))?;
+
+    let log_file_path = dir.join(format!("updatehub-{}.log", Local::now().format("%Y-%m-%d")));
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_file_path)
+        .with_context(|| format!("Failed to open log file {}", log_file_path.display()))?;
+
+    let filter_str = match level.trim().to_ascii_lowercase().as_str() {
+        "error" => "updatehub=error,warn",
+        "warn" => "updatehub=warn,error",
+        "debug" => "updatehub=debug,info",
+        "trace" => "updatehub=trace,debug",
+        _ => "updatehub=info,warn",
+    };
+
+    let env_filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(filter_str));
+
+    let file_writer = SharedFileWriter {
+        file: Arc::new(Mutex::new(file)),
+    };
+
+    let file_layer = tracing_subscriber::fmt::layer()
+        .with_ansi(false)
+        .with_target(true)
+        .with_writer(file_writer);
+
+    let stderr_layer = tracing_subscriber::fmt::layer()
+        .with_target(false)
+        .with_writer(std::io::stderr);
+
+    let _ = tracing_subscriber::registry()
+        .with(env_filter)
+        .with(file_layer)
+        .with(stderr_layer)
+        .try_init();
+
+    Ok(log_file_path)
+}

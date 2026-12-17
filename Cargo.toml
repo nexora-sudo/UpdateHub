@@ -1,0 +1,75 @@
+[package]
+name = "updatehub"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+authors = ["UpdateHub Contributors"]
+description = "Universal Software Update Manager for Windows built natively in Rust"
+license = "MIT"
+repository = "https://github.com/nexora-sudo/UpdateHub"
+readme = "README.md"
+keywords = ["windows", "winget", "updater", "package-manager", "egui"]
+categories = ["gui", "os::windows-apis"]
+
+[lib]
+name = "updatehub"
+path = "src/lib.rs"
+
+[[bin]]
+name = "updatehub"
+path = "src/main.rs"
+
+[dependencies]
+# GUI & GPU rendering
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wgpu"] }
+egui = "0.38"
+wgpu = "30"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Async runtime & networking
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "sync", "time", "io-util"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "charset", "http2", "system-proxy"] }
+
+# Serialization & time
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+
+# Persistence
+rusqlite = { version = "0.44", features = ["bundled"] }
+
+# Diagnostics & error handling
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+thiserror = "2"
+anyhow = "1"
+
+# OS paths & native folder dialog
+directories = "6"
+rfd = "0.18"
+
+# Self-updater integrity verification & archive extraction (100% pure Rust)
+sha2 = "0.11"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "UI_Notifications",
+    "Data_Xml_Dom",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

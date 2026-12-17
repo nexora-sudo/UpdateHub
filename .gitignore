@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+*.pdb
+*.log
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+!.vscode/extensions.json

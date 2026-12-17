@@ -1,0 +1,439 @@
+//! Installed Applications manager with live search, category filter, sorting,
+//! folder exploration, ignore toggle, and safe confirmed uninstallation.
+
+use crate::core::models::{AppCategory, Application, AvailableUpdate};
+use crate::ui::components::badges::{pill_badge, version_pill};
+use crate::ui::components::cards::{card_frame, empty_state_card, list_item_frame, page_header};
+use crate::ui::components::controls::{
+    danger_button, fluent_spinner, icon_action_button, primary_button, secondary_button,
+};
+use crate::ui::icons::{Icon, paint_icon};
+use crate::ui::theme::Palette;
+use crate::utils::i18n::I18n;
+use egui::{ComboBox, RichText, ScrollArea, TextEdit, Ui, vec2};
+use std::collections::HashSet;
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppSortOrder {
+    #[default]
+    NameAsc,
+    NameDesc,
+    Source,
+}
+
+/// UI filter & confirmation dialog state for the Applications page.
+#[derive(Default)]
+pub struct ApplicationsViewState {
+    pub search_query: String,
+    pub selected_category: Option<AppCategory>,
+    pub sort_order: AppSortOrder,
+    pub show_ignored: bool,
+    pub confirm_uninstall: Option<Application>,
+}
+
+/// Actions emitted from the Applications page.
+#[derive(Default)]
+pub struct ApplicationsActions {
+    pub trigger_scan: bool,
+    pub open_location: Option<String>,
+    pub toggle_ignore: Option<(String, Option<String>, bool)>,
+    pub uninstall_app: Option<Application>,
+    pub navigate_to_updates: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn show_applications(
+    ui: &mut Ui,
+    palette: Palette,
+    i18n: I18n,
+    state: &mut ApplicationsViewState,
+    applications: &[Application],
+    updates: &[AvailableUpdate],
+    is_scanning: bool,
+    uninstalling_app_id: Option<&str>,
+) -> ApplicationsActions {
+    let mut actions = ApplicationsActions::default();
+
+    let updatable_ids: HashSet<&str> = updates
+        .iter()
+        .filter(|u| !u.is_ignored)
+        .map(|u| u.app_id.as_str())
+        .collect();
+
+    page_header(ui, palette, i18n.apps_title(), i18n.apps_subtitle(), |ui| {
+        let label = if is_scanning {
+            i18n.checking()
+        } else {
+            i18n.check_for_updates()
+        };
+        if primary_button(ui, palette, label, !is_scanning).clicked() {
+            actions.trigger_scan = true;
+        }
+        if is_scanning {
+            fluent_spinner(ui, 18.0, palette.accent);
+        }
+    });
+
+    // Search, Category Filter & Sort Toolbar
+    card_frame(palette).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            // Search input with icon
+            let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+            paint_icon(ui.painter(), icon_rect, Icon::Search, palette.text_muted);
+
+            ui.add(
+                TextEdit::singleline(&mut state.search_query)
+                    .hint_text(i18n.search_placeholder())
+                    .desired_width(260.0),
+            );
+
+            ui.add_space(8.0);
+
+            // Category selector
+            let current_cat_label = state
+                .selected_category
+                .map(|c| c.label(i18n))
+                .unwrap_or_else(|| i18n.all_categories());
+            ComboBox::from_id_salt("apps_category_filter")
+                .selected_text(current_cat_label)
+                .width(165.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut state.selected_category, None, i18n.all_categories());
+                    for cat in AppCategory::ALL {
+                        ui.selectable_value(
+                            &mut state.selected_category,
+                            Some(cat),
+                            cat.label(i18n),
+                        );
+                    }
+                });
+
+            // Sort selector
+            let sort_label = match state.sort_order {
+                AppSortOrder::NameAsc => i18n.sort_name_asc(),
+                AppSortOrder::NameDesc => i18n.sort_name_desc(),
+                AppSortOrder::Source => i18n.sort_source(),
+            };
+            ComboBox::from_id_salt("apps_sort_order")
+                .selected_text(sort_label)
+                .width(135.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut state.sort_order,
+                        AppSortOrder::NameAsc,
+                        i18n.sort_name_asc(),
+                    );
+                    ui.selectable_value(
+                        &mut state.sort_order,
+                        AppSortOrder::NameDesc,
+                        i18n.sort_name_desc(),
+                    );
+                    ui.selectable_value(
+                        &mut state.sort_order,
+                        AppSortOrder::Source,
+                        i18n.sort_source(),
+                    );
+                });
+
+            ui.checkbox(&mut state.show_ignored, i18n.show_ignored());
+
+            let has_filters = !state.search_query.is_empty() || state.selected_category.is_some();
+            if has_filters && secondary_button(ui, palette, i18n.clear_filters(), true).clicked() {
+                state.search_query.clear();
+                state.selected_category = None;
+            }
+        });
+    });
+
+    ui.add_space(12.0);
+
+    // Filter and sort applications
+    let query_lower = state.search_query.trim().to_ascii_lowercase();
+    let mut filtered: Vec<&Application> = applications
+        .iter()
+        .filter(|app| {
+            if !state.show_ignored && app.is_ignored {
+                return false;
+            }
+            if let Some(cat) = state.selected_category
+                && app.category != cat
+            {
+                return false;
+            }
+            if !query_lower.is_empty() {
+                let in_name = app.name.to_ascii_lowercase().contains(&query_lower);
+                let in_pub = app
+                    .publisher
+                    .as_deref()
+                    .is_some_and(|p| p.to_ascii_lowercase().contains(&query_lower));
+                let in_pkg = app
+                    .package_id
+                    .as_deref()
+                    .is_some_and(|p| p.to_ascii_lowercase().contains(&query_lower));
+                if !in_name && !in_pub && !in_pkg {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    match state.sort_order {
+        AppSortOrder::NameAsc => {
+            filtered.sort_by_key(|a| a.name.to_lowercase());
+        }
+        AppSortOrder::NameDesc => {
+            filtered.sort_by_key(|a| std::cmp::Reverse(a.name.to_lowercase()));
+        }
+        AppSortOrder::Source => {
+            filtered.sort_by(|a, b| {
+                a.source
+                    .as_db_str()
+                    .cmp(&b.source.as_db_str())
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+        }
+    }
+
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!("{} / {}", filtered.len(), applications.len()))
+                .size(12.0)
+                .color(palette.text_muted),
+        );
+    });
+    ui.add_space(6.0);
+
+    if filtered.is_empty() {
+        empty_state_card(
+            ui,
+            palette,
+            Icon::Applications,
+            palette.text_secondary,
+            palette.bg_elevated,
+            i18n.no_apps_found(),
+            i18n.apps_subtitle(),
+        );
+    } else {
+        ScrollArea::vertical()
+            .id_salt("applications_list_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for app in filtered {
+                    let has_update = updatable_ids.contains(app.id.as_str());
+                    let is_uninstalling = uninstalling_app_id == Some(app.id.as_str());
+
+                    list_item_frame(palette).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::Sides::new().shrink_left().spacing(12.0).show(
+                            ui,
+                            |ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&app.name)
+                                                    .size(14.5)
+                                                    .strong()
+                                                    .color(palette.text_primary),
+                                            )
+                                            .truncate(),
+                                        );
+                                        if app.is_ignored {
+                                            pill_badge(
+                                                ui,
+                                                i18n.stat_ignored(),
+                                                palette.text_secondary,
+                                                palette.bg_elevated,
+                                            );
+                                        } else if has_update {
+                                            pill_badge(
+                                                ui,
+                                                i18n.status_idle(),
+                                                palette.warning,
+                                                palette.warning_subtle,
+                                            );
+                                        }
+                                    });
+
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        if let Some(pub_name) = &app.publisher {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(pub_name)
+                                                        .size(12.0)
+                                                        .color(palette.text_secondary),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.label(RichText::new("•").color(palette.text_muted));
+                                        }
+                                        ui.label(
+                                            RichText::new(app.category.label(i18n))
+                                                .size(11.5)
+                                                .color(palette.text_muted),
+                                        );
+                                        if let Some(pkg) = &app.package_id {
+                                            ui.label(RichText::new("•").color(palette.text_muted));
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(pkg)
+                                                        .monospace()
+                                                        .size(11.5)
+                                                        .color(palette.text_muted),
+                                                )
+                                                .truncate(),
+                                            );
+                                        }
+                                    });
+                                });
+                            },
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+
+                                    // RTL order: Uninstall/Ignore/Folder icons farthest right,
+                                    // then Source pill, Version pill, and optional Update CTA to the left.
+                                    if is_uninstalling {
+                                        fluent_spinner(ui, 16.0, palette.error);
+                                    } else {
+                                        let uninstall_tip = if app.can_uninstall {
+                                            i18n.uninstall()
+                                        } else {
+                                            i18n.pick(
+                                                "Método confiável de desinstalação indisponível",
+                                                "No reliable uninstall method available",
+                                            )
+                                        };
+                                        if icon_action_button(
+                                            ui,
+                                            palette,
+                                            Icon::Trash,
+                                            palette.error,
+                                            uninstall_tip,
+                                            app.can_uninstall && uninstalling_app_id.is_none(),
+                                        )
+                                        .clicked()
+                                        {
+                                            state.confirm_uninstall = Some(app.clone());
+                                        }
+                                    }
+
+                                    let ignore_icon = if app.is_ignored {
+                                        Icon::Eye
+                                    } else {
+                                        Icon::EyeOff
+                                    };
+                                    let ignore_tip = if app.is_ignored {
+                                        i18n.unignore()
+                                    } else {
+                                        i18n.ignore()
+                                    };
+                                    if icon_action_button(
+                                        ui,
+                                        palette,
+                                        ignore_icon,
+                                        palette.text_secondary,
+                                        ignore_tip,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        actions.toggle_ignore = Some((
+                                            app.id.clone(),
+                                            app.package_id.clone(),
+                                            !app.is_ignored,
+                                        ));
+                                    }
+
+                                    let valid_loc = app
+                                        .install_location
+                                        .as_deref()
+                                        .filter(|p| Path::new(p).exists());
+                                    if icon_action_button(
+                                        ui,
+                                        palette,
+                                        Icon::Folder,
+                                        palette.accent,
+                                        i18n.open_folder(),
+                                        valid_loc.is_some(),
+                                    )
+                                    .clicked()
+                                        && let Some(loc) = valid_loc
+                                    {
+                                        actions.open_location = Some(loc.to_string());
+                                    }
+
+                                    pill_badge(
+                                        ui,
+                                        &app.source.display_label(i18n),
+                                        palette.text_secondary,
+                                        palette.bg_elevated,
+                                    );
+                                    version_pill(
+                                        ui,
+                                        &app.version,
+                                        palette.text_primary,
+                                        palette.bg_input,
+                                    );
+
+                                    if has_update
+                                        && secondary_button(ui, palette, i18n.update(), true)
+                                            .clicked()
+                                    {
+                                        actions.navigate_to_updates = true;
+                                    }
+                                });
+                            },
+                        );
+                    });
+                    ui.add_space(7.0);
+                }
+            });
+    }
+
+    // Confirmation modal before invoking an official uninstaller
+    if let Some(target_app) = state.confirm_uninstall.clone() {
+        let mut close_dialog = false;
+        egui::Window::new(i18n.uninstall_confirm_title())
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .default_width(430.0)
+            .max_width(430.0)
+            .show(ui.ctx(), |ui| {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(&target_app.name)
+                        .size(16.0)
+                        .strong()
+                        .color(palette.text_primary),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(i18n.uninstall_confirm_body())
+                        .size(13.0)
+                        .color(palette.text_secondary),
+                );
+                ui.add_space(16.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if danger_button(ui, palette, i18n.uninstall(), true).clicked() {
+                        actions.uninstall_app = Some(target_app.clone());
+                        close_dialog = true;
+                    }
+                    if secondary_button(ui, palette, i18n.cancel(), true).clicked() {
+                        close_dialog = true;
+                    }
+                });
+            });
+        if close_dialog {
+            state.confirm_uninstall = None;
+        }
+    }
+
+    actions
+}
