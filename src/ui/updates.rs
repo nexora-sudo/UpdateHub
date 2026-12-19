@@ -202,7 +202,14 @@ pub fn show_updates(
             actions.update_batch = visible_updates
                 .iter()
                 .copied()
-                .filter(|u| state.selected_ids.contains(&u.app_id) && u.source == AppSource::WinGet)
+                .filter(|u| {
+                    state.selected_ids.contains(&u.app_id)
+                        && u.source == AppSource::WinGet
+                        && !u.is_ignored
+                        && !progress_map
+                            .get(&u.app_id)
+                            .is_some_and(|p| p.status.is_active())
+                })
                 .cloned()
                 .collect();
             state.selected_ids.clear();
@@ -243,6 +250,8 @@ pub fn show_updates(
 
                 list_item_frame(palette).show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    let mut remove_from_selected = false;
+                    let mut toggle_select: Option<bool> = None;
                     egui::Sides::new().shrink_left().spacing(12.0).show(
                         ui,
                         |ui| {
@@ -250,11 +259,7 @@ pub fn show_updates(
                                 let mut checked = state.selected_ids.contains(&upd.app_id);
                                 ui.add_enabled_ui(!is_active && is_winget && !upd.is_ignored, |ui| {
                                     if ui.checkbox(&mut checked, "").changed() {
-                                        if checked {
-                                            state.selected_ids.insert(upd.app_id.clone());
-                                        } else {
-                                            state.selected_ids.remove(&upd.app_id);
-                                        }
+                                        toggle_select = Some(checked);
                                     }
                                 });
 
@@ -335,6 +340,7 @@ pub fn show_updates(
                                     )
                                     .clicked()
                                     {
+                                        remove_from_selected = true;
                                         actions.update_batch.push(upd.clone());
                                     }
 
@@ -407,6 +413,17 @@ pub fn show_updates(
                         },
                     );
 
+                    if let Some(checked) = toggle_select {
+                        if checked {
+                            state.selected_ids.insert(upd.app_id.clone());
+                        } else {
+                            state.selected_ids.remove(&upd.app_id);
+                        }
+                    }
+                    if remove_from_selected {
+                        state.selected_ids.remove(&upd.app_id);
+                    }
+
                     if let Some(p) = progress {
                         render_progress_details(
                             ui,
@@ -449,8 +466,16 @@ pub fn show_updates(
                                             ui,
                                             palette,
                                             Icon::Terminal,
-                                            palette.text_secondary,
-                                            i18n.view_log(),
+                                            if is_open {
+                                                palette.accent
+                                            } else {
+                                                palette.text_secondary
+                                            },
+                                            if is_open {
+                                                i18n.hide_log()
+                                            } else {
+                                                i18n.view_log()
+                                            },
                                             true,
                                         )
                                         .clicked()
@@ -525,11 +550,14 @@ fn render_progress_details(ui: &mut Ui, palette: Palette, p: &UpdateProgress, lo
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
                         let text = p.log_lines.join("\n");
-                        ui.label(
-                            RichText::new(text)
-                                .monospace()
-                                .size(11.5)
-                                .color(palette.text_secondary),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(text)
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(palette.text_secondary),
+                            )
+                            .wrap(),
                         );
                     });
             });

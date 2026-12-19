@@ -118,7 +118,7 @@ fn show_update_history_tab(
 
     ui.add_space(12.0);
 
-    let q = state.search_query.trim().to_ascii_lowercase();
+    let q = state.search_query.trim().to_lowercase();
     let filtered: Vec<&UpdateHistoryEntry> = entries
         .iter()
         .filter(|e| {
@@ -139,8 +139,8 @@ fn show_update_history_tab(
                 }
             }
             !(!q.is_empty()
-                && !e.app_name.to_ascii_lowercase().contains(&q)
-                && !e.package_id.to_ascii_lowercase().contains(&q))
+                && !e.app_name.to_lowercase().contains(&q)
+                && !e.package_id.to_lowercase().contains(&q))
         })
         .collect();
 
@@ -276,11 +276,14 @@ fn show_update_history_tab(
                             .inner_margin(Margin::same(10))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.label(
-                                    RichText::new(log)
-                                        .monospace()
-                                        .size(11.5)
-                                        .color(palette.text_secondary),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(log)
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(palette.text_secondary),
+                                    )
+                                    .wrap(),
                                 );
                             });
                     }

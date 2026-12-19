@@ -252,16 +252,25 @@ impl UpdateHubApp {
 
         let db = self.db.clone();
         let custom_sources = self.settings.custom_sources.clone();
+        let i18n = self.i18n();
         let tx = self.event_tx.clone();
 
         self.runtime.spawn(async move {
-            match scanner::run_full_scan(&db, &custom_sources).await {
+            match scanner::run_full_scan(&db, &custom_sources, i18n).await {
                 Ok(result) => {
                     let _ = tx.send(AppEvent::ScanCompleted(result));
                 }
                 Err(err) => {
                     error!(error = %err, "System scan failed");
-                    let _ = tx.send(AppEvent::ScanFailed(err.to_string()));
+                    let localized = format!(
+                        "{}: {err}",
+                        i18n.tr(
+                            "Falha durante a verificação do sistema",
+                            "System scan failed",
+                            "系统扫描失败"
+                        )
+                    );
+                    let _ = tx.send(AppEvent::ScanFailed(localized));
                 }
             }
             ctx.request_repaint();
@@ -269,7 +278,16 @@ impl UpdateHubApp {
     }
 
     fn start_updates(&mut self, batch: Vec<AvailableUpdate>, ctx: egui::Context) {
-        if batch.is_empty() {
+        let filtered_batch: Vec<AvailableUpdate> = batch
+            .into_iter()
+            .filter(|upd| {
+                !self
+                    .progress_map
+                    .get(&upd.app_id)
+                    .is_some_and(|p| p.status.is_active())
+            })
+            .collect();
+        if filtered_batch.is_empty() {
             return;
         }
         let (upd_tx, mut upd_rx) = mpsc::unbounded_channel();
@@ -289,7 +307,7 @@ impl UpdateHubApp {
 
         let _guard = self.runtime.enter();
         self.coordinator.start_updates(
-            batch,
+            filtered_batch,
             self.db.clone(),
             self.settings.clone(),
             upd_tx,
@@ -321,18 +339,41 @@ impl UpdateHubApp {
     }
 
     fn apply_and_persist_settings(&mut self, new_settings: AppSettings, ctx: &egui::Context) {
+        let i18n = self.i18n();
         let startup_changed = new_settings.start_with_windows != self.settings.start_with_windows;
         if startup_changed {
             match std::env::current_exe() {
                 Ok(exe) => {
                     if let Err(err) = set_windows_startup(new_settings.start_with_windows, &exe) {
                         warn!(error = %err, "Failed to update Windows startup registry entry");
-                        self.settings_view.feedback_banner = Some((false, err.to_string()));
+                        self.settings_draft.start_with_windows = self.settings.start_with_windows;
+                        self.settings_view.feedback_banner = Some((
+                            false,
+                            format!(
+                                "{}: {err}",
+                                i18n.tr(
+                                    "Não foi possível atualizar a inicialização com o Windows",
+                                    "Failed to update Windows startup registration",
+                                    "无法更新 Windows 开机自启设置"
+                                )
+                            ),
+                        ));
                         return;
                     }
                 }
                 Err(err) => {
-                    self.settings_view.feedback_banner = Some((false, err.to_string()));
+                    self.settings_draft.start_with_windows = self.settings.start_with_windows;
+                    self.settings_view.feedback_banner = Some((
+                        false,
+                        format!(
+                            "{}: {err}",
+                            i18n.tr(
+                                "Não foi possível localizar o executável atual",
+                                "Could not determine the current executable path",
+                                "无法获取当前可执行文件路径"
+                            )
+                        ),
+                    ));
                     return;
                 }
             }
@@ -340,16 +381,30 @@ impl UpdateHubApp {
 
         if let Err(err) = self.db.save_settings(&new_settings) {
             error!(error = %err, "Failed to save settings to SQLite");
-            self.settings_view.feedback_banner = Some((false, err.to_string()));
+            self.settings_view.feedback_banner = Some((
+                false,
+                format!(
+                    "{}: {err}",
+                    i18n.tr(
+                        "Falha ao salvar configurações no SQLite",
+                        "Failed to persist settings to SQLite",
+                        "保存设置到 SQLite 失败"
+                    )
+                ),
+            ));
             return;
         }
 
         let lang_changed = new_settings.language != self.settings.language;
+        let log_level_changed = new_settings.log_level != self.settings.log_level;
 
         self.settings = new_settings.clone();
         self.settings_draft = new_settings.clone();
         self.palette = Palette::resolve(self.settings.theme);
         apply_theme(ctx, self.palette);
+        if log_level_changed {
+            crate::services::logging::update_log_level(&self.settings.log_level);
+        }
         let _ = self.settings_watch_tx.send(new_settings);
 
         if lang_changed {
@@ -368,7 +423,7 @@ impl UpdateHubApp {
                 release,
                 checked_at,
             } = &self.self_update_state
-                && release.tag_name.contains("simula")
+                && release.is_simulated
             {
                 self.self_update_state = SelfUpdateState::UpdateAvailable {
                     release: simulated_experimental_release(new_i18n),
@@ -383,8 +438,18 @@ impl UpdateHubApp {
 
     fn relocate_storage_dir(&mut self, new_dir: PathBuf, ctx: &egui::Context) {
         let i18n = self.i18n();
-        if let Err(err) = save_storage_dir_pointer(&new_dir) {
-            self.settings_view.feedback_banner = Some((false, err.to_string()));
+        if let Err(err) = std::fs::create_dir_all(&new_dir) {
+            self.settings_view.feedback_banner = Some((
+                false,
+                format!(
+                    "{}: {err}",
+                    i18n.tr(
+                        "Não foi possível criar o diretório selecionado",
+                        "Could not create the selected directory",
+                        "无法创建所选目录"
+                    )
+                ),
+            ));
             return;
         }
 
@@ -393,13 +458,45 @@ impl UpdateHubApp {
             && old_db_path != new_db_path
             && old_db_path.exists()
             && !new_db_path.exists()
-            && let Err(err) = std::fs::copy(old_db_path, &new_db_path)
         {
-            warn!(error = %err, "Could not copy existing SQLite file; opening fresh DB");
+            // Flush WAL into the primary DB file before copying so recent writes are preserved.
+            if let Err(err) = self.db.checkpoint_wal() {
+                warn!(error = %err, "WAL checkpoint failed before DB migration");
+            }
+            if let Err(err) = std::fs::copy(old_db_path, &new_db_path) {
+                warn!(error = %err, "Could not copy existing SQLite file; aborting relocation");
+                self.settings_view.feedback_banner = Some((
+                    false,
+                    format!(
+                        "{}: {err}",
+                        i18n.tr(
+                            "Falha ao copiar o banco SQLite para o novo diretório",
+                            "Failed to copy SQLite database to the new directory",
+                            "复制 SQLite 数据库到新目录失败"
+                        )
+                    ),
+                ));
+                return;
+            }
         }
 
+        // Open and verify the new database BEFORE updating bootstrap.json.
         match Database::open(&new_db_path) {
             Ok(new_db) => {
+                if let Err(err) = save_storage_dir_pointer(&new_dir) {
+                    self.settings_view.feedback_banner = Some((
+                        false,
+                        format!(
+                            "{}: {err}",
+                            i18n.tr(
+                                "Não foi possível salvar o caminho de armazenamento",
+                                "Failed to save storage directory pointer",
+                                "无法保存新的存储目录配置"
+                            )
+                        ),
+                    ));
+                    return;
+                }
                 self.db = new_db;
                 let mut updated = self.settings_draft.clone();
                 updated.storage_dir = new_dir;
@@ -416,7 +513,17 @@ impl UpdateHubApp {
                 ));
             }
             Err(err) => {
-                self.settings_view.feedback_banner = Some((false, err.to_string()));
+                self.settings_view.feedback_banner = Some((
+                    false,
+                    format!(
+                        "{}: {err}",
+                        i18n.tr(
+                            "Falha ao abrir o banco SQLite no novo diretório",
+                            "Failed to open SQLite database in the new directory",
+                            "无法在新目录中打开 SQLite 数据库"
+                        )
+                    ),
+                ));
             }
         }
     }
@@ -586,6 +693,10 @@ impl UpdateHubApp {
                         };
                     }
                     SelfUpdateEvent::Failed(msg) => {
+                        if self.self_update_modal_open && self.current_page != NavPage::About {
+                            self.show_toast(false, msg.clone());
+                        }
+                        self.self_update_modal_open = false;
                         self.self_update_state = SelfUpdateState::Error {
                             message: msg,
                             checked_at: Utc::now(),
@@ -681,8 +792,20 @@ impl UpdateHubApp {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
                 Err(err) => {
+                    let localized = format!(
+                        "{}: {err}",
+                        i18n.tr(
+                            "Falha ao aplicar a atualização e reiniciar",
+                            "Failed to apply update and restart",
+                            "应用更新并重启失败"
+                        )
+                    );
+                    if self.current_page != NavPage::About {
+                        self.show_toast(false, localized.clone());
+                    }
+                    self.self_update_modal_open = false;
                     self.self_update_state = SelfUpdateState::Error {
-                        message: err.to_string(),
+                        message: localized,
                         checked_at: Utc::now(),
                     };
                 }
@@ -721,6 +844,7 @@ impl eframe::App for UpdateHubApp {
             .map(|r| r.version.clone());
 
         let mut toggle_theme_now = false;
+        let prev_page = self.current_page;
         egui::Panel::left("updatehub_sidebar")
             .resizable(false)
             .exact_size(236.0)
@@ -737,10 +861,13 @@ impl eframe::App for UpdateHubApp {
                     self.settings.self_update_channel,
                     self_update_ver.as_deref(),
                     self.is_scanning,
-                    &self.winget_status,
                 );
                 toggle_theme_now = out.toggle_theme;
             });
+
+        if self.current_page != prev_page && prev_page == NavPage::Applications {
+            self.apps_view.confirm_uninstall = None;
+        }
 
         if toggle_theme_now {
             let mut next = self.settings.clone();
@@ -749,7 +876,26 @@ impl eframe::App for UpdateHubApp {
             } else {
                 ThemeMode::Dark
             };
-            self.apply_and_persist_settings(next, &ctx);
+            if let Err(err) = self.db.save_settings(&next) {
+                error!(error = %err, "Failed to persist quick theme toggle");
+                self.show_toast(
+                    false,
+                    format!(
+                        "{}: {err}",
+                        i18n.tr(
+                            "Falha ao salvar o tema",
+                            "Failed to save theme preference",
+                            "保存主题偏好失败"
+                        )
+                    ),
+                );
+            } else {
+                self.settings.theme = next.theme;
+                self.settings_draft.theme = next.theme;
+                self.palette = Palette::resolve(self.settings.theme);
+                apply_theme(&ctx, self.palette);
+                let _ = self.settings_watch_tx.send(next);
+            }
         }
 
         // Main Content Canvas
@@ -796,9 +942,7 @@ impl eframe::App for UpdateHubApp {
                                             .strong()
                                             .color(palette.text_primary),
                                         );
-                                        if release.is_prerelease
-                                            || self.settings.self_update_channel.is_experimental()
-                                        {
+                                        if release.is_prerelease {
                                             pill_badge(
                                                 ui,
                                                 i18n.channel_experimental_badge(),
@@ -897,7 +1041,17 @@ impl eframe::App for UpdateHubApp {
                         if let Some(loc) = act.open_location
                             && let Err(err) = open_in_file_explorer(std::path::Path::new(&loc))
                         {
-                            self.show_toast(false, err.to_string());
+                            self.show_toast(
+                                false,
+                                format!(
+                                    "{}: {err}",
+                                    i18n.tr(
+                                        "Não foi possível abrir a pasta",
+                                        "Failed to open folder",
+                                        "无法打开文件夹"
+                                    )
+                                ),
+                            );
                         }
                         if let Some((app_id, pkg_id, ignored)) = act.toggle_ignore {
                             if let Err(err) =
@@ -966,6 +1120,7 @@ impl eframe::App for UpdateHubApp {
                             &mut self.settings_draft,
                             &self.settings,
                             &mut self.settings_view,
+                            self.self_update_state.is_busy(),
                         );
                         if let Some(new_settings) = act.save_settings {
                             self.apply_and_persist_settings(new_settings, &ctx);
@@ -989,7 +1144,17 @@ impl eframe::App for UpdateHubApp {
                             let dir = logs_dir(&self.settings.storage_dir);
                             let _ = std::fs::create_dir_all(&dir);
                             if let Err(err) = open_in_file_explorer(&dir) {
-                                self.settings_view.feedback_banner = Some((false, err.to_string()));
+                                self.settings_view.feedback_banner = Some((
+                                    false,
+                                    format!(
+                                        "{}: {err}",
+                                        i18n.tr(
+                                            "Não foi possível abrir a pasta de logs",
+                                            "Failed to open logs folder",
+                                            "无法打开日志文件夹"
+                                        )
+                                    ),
+                                ));
                             }
                         }
                         if let Some(new_dir) = act.change_storage_dir {

@@ -1,7 +1,6 @@
 //! Fixed Fluent Design sidebar with instant page navigation, live updates badge,
-//! real UpdateHub brand icon, and anchored WinGet engine status footer.
+//! real UpdateHub brand icon, and anchored UpdateHub version & theme footer.
 
-use crate::core::models::WinGetStatus;
 use crate::self_update::SelfUpdateChannel;
 use crate::ui::icons::{Icon, paint_icon};
 use crate::ui::theme::Palette;
@@ -72,7 +71,6 @@ pub fn show_sidebar(
     self_update_channel: SelfUpdateChannel,
     self_update_version: Option<&str>,
     is_scanning: bool,
-    winget_status: &WinGetStatus,
 ) -> SidebarOutput {
     let mut toggle_theme = false;
 
@@ -150,7 +148,7 @@ pub fn show_sidebar(
         ui.add_space(3.0);
     }
 
-    // Bottom-anchored compact WinGet Engine Health & Quick Theme Toggle Card
+    // Bottom-anchored compact UpdateHub Version & Quick Theme Toggle Card
     let footer_spacer = (ui.available_height() - 102.0).max(12.0);
     ui.add_space(footer_spacer);
     Frame::new()
@@ -163,10 +161,10 @@ pub fn show_sidebar(
             ui.horizontal(|ui| {
                 let dot_color = if is_scanning {
                     palette.accent
-                } else if winget_status.available {
-                    palette.success
+                } else if self_update_channel.is_experimental() {
+                    palette.warning
                 } else {
-                    palette.error
+                    palette.success
                 };
                 let (dot_rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                 ui.painter()
@@ -175,20 +173,19 @@ pub fn show_sidebar(
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(
-                        RichText::new(i18n.winget_status())
+                        RichText::new(crate::APP_NAME)
                             .size(11.5)
                             .strong()
                             .color(palette.text_primary),
                     );
                     let sub = if is_scanning {
                         i18n.checking().to_string()
-                    } else if winget_status.available {
-                        winget_status
-                            .version
-                            .clone()
-                            .unwrap_or_else(|| i18n.winget_ready().to_string())
                     } else {
-                        i18n.winget_missing().to_string()
+                        format!(
+                            "v{} • {}",
+                            crate::APP_VERSION,
+                            self_update_channel.display_label(i18n)
+                        )
                     };
                     ui.label(RichText::new(sub).size(11.0).color(palette.text_secondary));
                 });
@@ -314,18 +311,24 @@ fn sidebar_nav_item(
     );
 
     if let Some((badge_text, badge_color)) = badge {
-        let badge_w = (badge_text.len() as f32 * 6.5 + 12.0).max(22.0);
+        let galley = ui.painter().layout_no_wrap(
+            badge_text.clone(),
+            egui::FontId::proportional(10.5),
+            Color32::WHITE,
+        );
+        let badge_w = (galley.size().x + 12.0).max(22.0);
         let badge_rect = egui::Rect::from_center_size(
             pos2(rect.right() - badge_w * 0.5 - 10.0, rect.center().y),
             vec2(badge_w, 20.0),
         );
         ui.painter()
             .rect_filled(badge_rect, CornerRadius::same(10), badge_color);
-        ui.painter().text(
-            badge_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            badge_text,
-            egui::FontId::proportional(10.5),
+        ui.painter().galley(
+            pos2(
+                badge_rect.center().x - galley.size().x * 0.5,
+                badge_rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
             Color32::WHITE,
         );
     }

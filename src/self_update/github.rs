@@ -5,7 +5,7 @@
 
 use crate::core::version::{compare_versions, is_newer_version};
 use crate::self_update::{
-    SelfUpdateChannel, SelfUpdateRelease, parse_update_log, validate_github_repo,
+    SelfUpdateChannel, SelfUpdateRelease, parse_update_log, validate_github_repo_localized,
 };
 use crate::utils::i18n::I18n;
 use reqwest::Client;
@@ -129,7 +129,8 @@ pub async fn check_github_releases(
     channel: SelfUpdateChannel,
     i18n: I18n,
 ) -> Result<Option<SelfUpdateRelease>, SelfUpdateCheckError> {
-    let valid_repo = validate_github_repo(repo).map_err(SelfUpdateCheckError::InvalidRepository)?;
+    let valid_repo = validate_github_repo_localized(repo, i18n)
+        .map_err(SelfUpdateCheckError::InvalidRepository)?;
 
     let client = Client::builder()
         .timeout(Duration::from_secs(12))
@@ -248,6 +249,7 @@ fn map_dto_to_release(
         asset_size_bytes: pkg_asset.map(|a| a.size),
         checksums_url: checksum_asset.map(|a| a.browser_download_url.clone()),
         expected_sha256: None,
+        is_simulated: false,
     }
 }
 

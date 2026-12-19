@@ -5,11 +5,33 @@ use anyhow::{Context, Result};
 use chrono::Local;
 use std::fs::OpenOptions;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::reload;
 use tracing_subscriber::util::SubscriberInitExt;
+
+type FilterReloadHandle = reload::Handle<EnvFilter, tracing_subscriber::Registry>;
+static LOG_FILTER_HANDLE: OnceLock<FilterReloadHandle> = OnceLock::new();
+
+fn build_env_filter(level: &str) -> EnvFilter {
+    let filter_str = match level.trim().to_ascii_lowercase().as_str() {
+        "error" => "updatehub=error,warn",
+        "warn" => "updatehub=warn,error",
+        "debug" => "updatehub=debug,info",
+        "trace" => "updatehub=trace,debug",
+        _ => "updatehub=info,warn",
+    };
+    EnvFilter::new(filter_str)
+}
+
+/// Updates the active log verbosity filter at runtime without requiring a restart.
+pub fn update_log_level(level: &str) {
+    if let Some(handle) = LOG_FILTER_HANDLE.get() {
+        let _ = handle.reload(build_env_filter(level));
+    }
+}
 
 #[derive(Clone)]
 struct SharedFileWriter {
@@ -54,16 +76,8 @@ pub fn init_logging(storage_dir: &Path, level: &str) -> Result<std::path::PathBu
         .open(&log_file_path)
         .with_context(|| format!("Failed to open log file {}", log_file_path.display()))?;
 
-    let filter_str = match level.trim().to_ascii_lowercase().as_str() {
-        "error" => "updatehub=error,warn",
-        "warn" => "updatehub=warn,error",
-        "debug" => "updatehub=debug,info",
-        "trace" => "updatehub=trace,debug",
-        _ => "updatehub=info,warn",
-    };
-
-    let env_filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(filter_str));
+    let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| build_env_filter(level));
+    let (reload_filter, reload_handle) = reload::Layer::new(env_filter);
 
     let file_writer = SharedFileWriter {
         file: Arc::new(Mutex::new(file)),
@@ -78,11 +92,15 @@ pub fn init_logging(storage_dir: &Path, level: &str) -> Result<std::path::PathBu
         .with_target(false)
         .with_writer(std::io::stderr);
 
-    let _ = tracing_subscriber::registry()
-        .with(env_filter)
+    if tracing_subscriber::registry()
+        .with(reload_filter)
         .with(file_layer)
         .with(stderr_layer)
-        .try_init();
+        .try_init()
+        .is_ok()
+    {
+        let _ = LOG_FILTER_HANDLE.set(reload_handle);
+    }
 
     Ok(log_file_path)
 }

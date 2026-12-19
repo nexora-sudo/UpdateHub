@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -106,7 +106,7 @@ pub async fn download_and_stage_update(
     tx: mpsc::UnboundedSender<SelfUpdateEvent>,
     on_wake: Arc<dyn Fn() + Send + Sync>,
 ) {
-    match download_and_stage_inner(&release, &storage_dir, &tx, &on_wake).await {
+    match download_and_stage_inner(&release, &storage_dir, i18n, &tx, &on_wake).await {
         Ok((staged_exe, verified_sha256)) => {
             info!(
                 version = %release.version,
@@ -132,6 +132,7 @@ pub async fn download_and_stage_update(
 async fn download_and_stage_inner(
     release: &SelfUpdateRelease,
     storage_dir: &Path,
+    i18n: I18n,
     tx: &mpsc::UnboundedSender<SelfUpdateEvent>,
     on_wake: &Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(PathBuf, String), SelfInstallError> {
@@ -145,7 +146,7 @@ async fn download_and_stage_inner(
         .ok_or(SelfInstallError::MissingAsset)?;
 
     let safe_url = validate_https_url(download_url)
-        .map_err(|e| SelfInstallError::InsecureUrl(e.to_string()))?;
+        .map_err(|e| SelfInstallError::InsecureUrl(e.user_message(i18n)))?;
 
     let stage_dir = storage_dir
         .join("self_updates")
@@ -155,7 +156,8 @@ async fn download_and_stage_inner(
     let artifact_path = stage_dir.join(sanitize_filename(asset_name));
 
     let client = Client::builder()
-        .timeout(Duration::from_secs(120))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(45))
         .user_agent(format!("UpdateHub/{}", crate::APP_VERSION))
         .build()
         .map_err(|e| SelfInstallError::DownloadFailed(e.to_string()))?;
@@ -180,26 +182,54 @@ async fn download_and_stage_inner(
     });
     on_wake();
 
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| SelfInstallError::DownloadFailed(e.to_string()))?
-    {
-        out_file
-            .write_all(&chunk)
-            .map_err(|e| SelfInstallError::Io(e.to_string()))?;
-        downloaded += chunk.len() as u64;
-        let _ = tx.send(SelfUpdateEvent::DownloadProgress {
-            release: release.clone(),
-            downloaded_bytes: downloaded,
-            total_bytes,
-        });
-        on_wake();
+    let mut last_emit = Instant::now();
+    loop {
+        let next_chunk = resp
+            .chunk()
+            .await
+            .map_err(|e| SelfInstallError::DownloadFailed(e.to_string()));
+        match next_chunk {
+            Ok(Some(chunk)) => {
+                if let Err(err) = out_file.write_all(&chunk) {
+                    drop(out_file);
+                    let _ = std::fs::remove_file(&artifact_path);
+                    return Err(SelfInstallError::Io(err.to_string()));
+                }
+                downloaded += chunk.len() as u64;
+                if last_emit.elapsed() >= Duration::from_millis(64)
+                    || total_bytes.is_some_and(|t| downloaded >= t)
+                {
+                    let _ = tx.send(SelfUpdateEvent::DownloadProgress {
+                        release: release.clone(),
+                        downloaded_bytes: downloaded,
+                        total_bytes,
+                    });
+                    on_wake();
+                    last_emit = Instant::now();
+                }
+            }
+            Ok(None) => break,
+            Err(err) => {
+                drop(out_file);
+                let _ = std::fs::remove_file(&artifact_path);
+                return Err(err);
+            }
+        }
     }
-    out_file
-        .flush()
-        .map_err(|e| SelfInstallError::Io(e.to_string()))?;
+    if let Err(err) = out_file.flush() {
+        drop(out_file);
+        let _ = std::fs::remove_file(&artifact_path);
+        return Err(SelfInstallError::Io(err.to_string()));
+    }
     drop(out_file);
+
+    // Ensure final 100% progress snapshot is delivered before switching to Verifying.
+    let _ = tx.send(SelfUpdateEvent::DownloadProgress {
+        release: release.clone(),
+        downloaded_bytes: downloaded,
+        total_bytes: total_bytes.or(Some(downloaded)),
+    });
+    on_wake();
 
     // Emit verifying stage before hashing + extracting
     let _ = tx.send(SelfUpdateEvent::Verifying {
@@ -211,19 +241,41 @@ async fn download_and_stage_inner(
     let expected_hash = if let Some(hash) = release.expected_sha256.clone() {
         Some(hash.to_ascii_lowercase())
     } else if let Some(cs_url) = release.checksums_url.as_deref() {
-        let safe_cs =
-            validate_https_url(cs_url).map_err(|e| SelfInstallError::InsecureUrl(e.to_string()))?;
+        let safe_cs = validate_https_url(cs_url)
+            .map_err(|e| SelfInstallError::InsecureUrl(e.user_message(i18n)))?;
         let text = client
             .get(&safe_cs)
             .send()
             .await
-            .map_err(|e| SelfInstallError::DownloadFailed(e.to_string()))?
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&artifact_path);
+                SelfInstallError::DownloadFailed(e.to_string())
+            })?
             .error_for_status()
-            .map_err(|e| SelfInstallError::DownloadFailed(e.to_string()))?
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&artifact_path);
+                SelfInstallError::DownloadFailed(e.to_string())
+            })?
             .text()
             .await
-            .map_err(|e| SelfInstallError::DownloadFailed(e.to_string()))?;
-        parse_sha256_manifest(&text, asset_name)
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&artifact_path);
+                SelfInstallError::DownloadFailed(e.to_string())
+            })?;
+        match parse_sha256_manifest(&text, asset_name) {
+            Some(hash) => Some(hash),
+            None => {
+                let _ = std::fs::remove_file(&artifact_path);
+                return Err(SelfInstallError::DownloadFailed(
+                    i18n.tr(
+                        "O arquivo SHA256SUMS.txt não contém o hash correspondente a este pacote.",
+                        "SHA256SUMS.txt does not contain a matching checksum for this asset.",
+                        "SHA256SUMS.txt 中未找到此安装包的校验哈希。",
+                    )
+                    .to_string(),
+                ));
+            }
+        }
     } else {
         None
     };

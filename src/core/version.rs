@@ -74,7 +74,7 @@ impl AppVersion {
         let lower = raw.to_ascii_lowercase();
         if matches!(
             lower.as_str(),
-            "unknown" | "desconhecida" | "desconhecido" | "n/a" | "none" | "-"
+            "unknown" | "desconhecida" | "desconhecido" | "未知" | "n/a" | "none" | "-"
         ) {
             return None;
         }

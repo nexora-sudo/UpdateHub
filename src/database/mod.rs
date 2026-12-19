@@ -78,6 +78,15 @@ impl Database {
         self.path.as_deref()
     }
 
+    /// Flushes all pending WAL pages into the main `.db` file so copying the database file
+    /// preserves recent writes safely.
+    pub fn checkpoint_wal(&self) -> Result<()> {
+        let conn = self.lock_conn()?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .context("Failed to checkpoint SQLite WAL journal")?;
+        Ok(())
+    }
+
     pub(crate) fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>> {
         self.conn
             .lock()
@@ -212,5 +221,38 @@ mod tests {
 
         let db = Database::open(&db_path).expect("recover corrupt db");
         assert!(db.list_applications().expect("list empty apps").is_empty());
+    }
+
+    #[test]
+    fn migration_v2_strips_legacy_winget_suffix_from_versions() {
+        let dir = tempdir().expect("tempdir");
+        let db_path = dir.path().join("legacy.db");
+
+        // Simulate a v1 database containing stale `"3.15.3 winget"` rows
+        {
+            let conn = Connection::open(&db_path).expect("open legacy");
+            configure_connection(&conn).expect("pragmas");
+            conn.execute_batch(
+                r#"
+                CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+                INSERT INTO schema_migrations VALUES (1, 'initial_schema', '2026-12-15T00:00:00Z');
+                CREATE TABLE Applications (id TEXT PRIMARY KEY, name TEXT NOT NULL, version TEXT NOT NULL, publisher TEXT, install_location TEXT, package_id TEXT, source TEXT NOT NULL, uninstall_command TEXT, quiet_uninstall_command TEXT, category TEXT NOT NULL, can_uninstall INTEGER NOT NULL DEFAULT 0, detected_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE TABLE Updates (app_id TEXT PRIMARY KEY, app_name TEXT NOT NULL, package_id TEXT NOT NULL, installed_version TEXT NOT NULL, available_version TEXT NOT NULL, source TEXT NOT NULL, detected_at TEXT NOT NULL);
+                CREATE TABLE UpdateHistory (id INTEGER PRIMARY KEY AUTOINCREMENT, app_id TEXT NOT NULL, app_name TEXT NOT NULL, package_id TEXT NOT NULL, previous_version TEXT NOT NULL, new_version TEXT NOT NULL, operated_at TEXT NOT NULL, result TEXT NOT NULL, source TEXT NOT NULL, error_message TEXT, exit_code INTEGER, log_excerpt TEXT);
+                CREATE TABLE Settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE TABLE IgnoredUpdates (app_id TEXT PRIMARY KEY, package_id TEXT, reason TEXT, ignored_at TEXT NOT NULL);
+                CREATE TABLE ScanHistory (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT NOT NULL, apps_detected INTEGER NOT NULL, updates_found INTEGER NOT NULL, winget_available INTEGER NOT NULL, status TEXT NOT NULL, error_message TEXT);
+                INSERT INTO Applications VALUES ('winget:python.launcher', 'Python Launcher', '3.15.3 winget', 'Python', NULL, 'Python.Launcher', 'winget', NULL, NULL, 'development', 1, '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z');
+                INSERT INTO UpdateHistory (app_id, app_name, package_id, previous_version, new_version, operated_at, result, source) VALUES ('winget:python.launcher', 'Python Launcher', 'Python.Launcher', '< 3.14.7', '3.15.3 winget', '2026-12-15T00:00:00Z', 'success', 'winget');
+                "#,
+            )
+            .expect("seed v1 db");
+        }
+
+        let db = Database::open(&db_path).expect("open migrated db");
+        let apps = db.list_applications().expect("apps");
+        assert_eq!(apps[0].version, "3.15.3");
+        let history = db.list_update_history(10).expect("history");
+        assert_eq!(history[0].new_version, "3.15.3");
     }
 }

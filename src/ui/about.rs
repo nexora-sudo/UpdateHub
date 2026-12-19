@@ -144,7 +144,12 @@ pub fn show_about(
                     ),
                     (
                         i18n.tr("Integração Windows", "Windows APIs", "Windows 集成"),
-                        "windows-rs (Registry + WinRT Toast)".to_string(),
+                        i18n.tr(
+                            "windows-rs (Registro + WinRT Toast)",
+                            "windows-rs (Registry + WinRT Toast)",
+                            "windows-rs（注册表 + WinRT Toast）",
+                        )
+                        .to_string(),
                     ),
                     ("WinGet", winget_ver),
                     (

@@ -41,6 +41,7 @@ pub fn show_settings(
     draft: &mut AppSettings,
     saved: &AppSettings,
     state: &mut SettingsViewState,
+    self_update_busy: bool,
 ) -> SettingsActions {
     let mut actions = SettingsActions::default();
     let is_dirty = draft != saved;
@@ -53,12 +54,25 @@ pub fn show_settings(
         |ui| {
             // RTL order: Save farthest right, Reset Defaults to its left.
             if primary_button(ui, palette, i18n.save(), is_dirty).clicked() {
-                actions.save_settings = Some(draft.clone());
+                match validate_github_repo_localized(&draft.self_update_repo, i18n) {
+                    Ok(valid_repo) => {
+                        draft.self_update_repo = valid_repo;
+                        state.repo_error = None;
+                        actions.save_settings = Some(draft.clone());
+                    }
+                    Err(err) => {
+                        state.repo_error = Some(err);
+                    }
+                }
             }
             if secondary_button(ui, palette, i18n.reset_defaults(), true).clicked() {
                 let current_storage = draft.storage_dir.clone();
                 *draft = AppSettings::default();
                 draft.storage_dir = current_storage;
+                state.repo_error = None;
+                state.source_error = None;
+                state.new_source_name.clear();
+                state.new_source_url.clear();
                 actions.save_settings = Some(draft.clone());
             }
         },
@@ -244,9 +258,12 @@ pub fn show_settings(
                 setting_row(ui, palette, i18n.lbl_self_update_repo(), None, |ui| {
                     ui.horizontal(|ui| {
                         // RTL order -> input on left, button on right.
-                        if secondary_button(ui, palette, i18n.self_update_check_now(), true)
-                            .clicked()
-                        {
+                        let check_label = if self_update_busy {
+                            i18n.checking()
+                        } else {
+                            i18n.self_update_check_now()
+                        };
+                        if secondary_button(ui, palette, check_label, !self_update_busy).clicked() {
                             match validate_github_repo_localized(&draft.self_update_repo, i18n) {
                                 Ok(valid) => {
                                     draft.self_update_repo = valid;
@@ -344,11 +361,14 @@ pub fn show_settings(
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let path_str = draft.storage_dir.to_string_lossy().to_string();
-                    ui.label(
-                        RichText::new(path_str)
-                            .monospace()
-                            .size(12.0)
-                            .color(palette.text_secondary),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(path_str)
+                                .monospace()
+                                .size(12.0)
+                                .color(palette.text_secondary),
+                        )
+                        .wrap(),
                     );
                 });
                 ui.add_space(8.0);
@@ -357,10 +377,9 @@ pub fn show_settings(
                         && let Some(folder) = rfd::FileDialog::new()
                             .set_directory(&draft.storage_dir)
                             .pick_folder()
-                        {
-                            draft.storage_dir = folder.clone();
-                            actions.change_storage_dir = Some(folder);
-                        }
+                    {
+                        actions.change_storage_dir = Some(folder);
+                    }
                     if secondary_button(ui, palette, i18n.open_logs(), true).clicked() {
                         actions.open_logs_folder = true;
                     }
@@ -449,15 +468,30 @@ pub fn show_settings(
                         let name = state.new_source_name.trim().to_string();
                         match validate_https_url(&state.new_source_url) {
                             Ok(url) if !name.is_empty() => {
-                                draft.custom_sources.push(CustomSourceConfig {
-                                    name,
-                                    manifest_url: url,
-                                    enabled: true,
-                                });
-                                state.new_source_name.clear();
-                                state.new_source_url.clear();
-                                state.source_error = None;
-                                actions.save_settings = Some(draft.clone());
+                                if draft
+                                    .custom_sources
+                                    .iter()
+                                    .any(|s| s.manifest_url.eq_ignore_ascii_case(&url))
+                                {
+                                    state.source_error = Some(
+                                        i18n.tr(
+                                            "Esta URL de fonte personalizada já foi adicionada.",
+                                            "This custom source URL has already been added.",
+                                            "该自定义来源链接已存在。",
+                                        )
+                                        .to_string(),
+                                    );
+                                } else {
+                                    draft.custom_sources.push(CustomSourceConfig {
+                                        name,
+                                        manifest_url: url,
+                                        enabled: true,
+                                    });
+                                    state.new_source_name.clear();
+                                    state.new_source_url.clear();
+                                    state.source_error = None;
+                                    actions.save_settings = Some(draft.clone());
+                                }
                             }
                             Ok(_) => {
                                 state.source_error = Some(

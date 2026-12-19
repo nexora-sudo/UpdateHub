@@ -280,7 +280,7 @@ async fn execute_single_update(
     }
 
     if let Err(err) = validate_package_id(&upd.package_id) {
-        let msg = WinGetError::InvalidPackageId(err.to_string()).user_message(i18n);
+        let msg = err.user_message(i18n);
         progress.status = UpdateStatus::Failed;
         progress.error_message = Some(msg.clone());
         emit(&progress);
@@ -614,7 +614,11 @@ pub async fn run_safe_uninstall(app: &Application, i18n: I18n) -> Result<String>
         .uninstall_command
         .as_deref()
         .or(app.quiet_uninstall_command.as_deref())
-        .context("Missing uninstall command")?;
+        .context(i18n.tr(
+            "Comando de desinstalação ausente.",
+            "Missing uninstall command.",
+            "缺少卸载命令。",
+        ))?;
 
     let (exe, args) = parse_safe_uninstall_command(raw_cmd).context(i18n.tr(
         "O comando de desinstalação do Registro não passou na validação de segurança.",
@@ -627,7 +631,16 @@ pub async fn run_safe_uninstall(app: &Application, i18n: I18n) -> Result<String>
         .args(&args)
         .status()
         .await
-        .with_context(|| format!("Failed to start uninstaller '{exe}'"))?;
+        .with_context(|| {
+            format!(
+                "{}: '{exe}'",
+                i18n.tr(
+                    "Falha ao iniciar o desinstalador",
+                    "Failed to start uninstaller",
+                    "启动卸载程序失败"
+                )
+            )
+        })?;
 
     if status.success() || status.code() == Some(3010) {
         Ok(i18n

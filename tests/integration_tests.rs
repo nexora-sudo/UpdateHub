@@ -282,7 +282,9 @@ async fn live_windows_read_only_scan_populates_sqlite() {
 
     let wg_status = winget::check_availability().await;
     let db = Database::open_in_memory().expect("open in-memory db");
-    let scan = run_full_scan(&db, &[]).await.expect("run full live scan");
+    let scan = run_full_scan(&db, &[], I18n::new(Language::PtBr))
+        .await
+        .expect("run full live scan");
 
     assert_eq!(scan.winget_status.available, wg_status.available);
     assert!(!scan.applications.is_empty());
@@ -417,6 +419,13 @@ fn self_updater_uses_1_1_0_experimental_and_github_repo() {
         SelfUpdateChannel::Experimental
     );
     assert_eq!(reloaded.self_update_repo, "nexora-sudo/UpdateHub");
+
+    // Simulated release carries `is_simulated = true` across all 3 languages (enables live zh-CN re-translation)
+    for lang in Language::ALL {
+        let sim = updatehub::self_update::simulated_experimental_release(I18n::new(lang));
+        assert!(sim.is_simulated);
+        assert!(sim.is_prerelease);
+    }
     // Confirm third-party Updates table remains untouched (strict separation)
     assert!(db.list_updates().expect("third-party updates").is_empty());
 

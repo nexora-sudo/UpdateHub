@@ -67,6 +67,8 @@ pub struct SelfUpdateRelease {
     pub asset_size_bytes: Option<u64>,
     pub checksums_url: Option<String>,
     pub expected_sha256: Option<String>,
+    #[serde(default)]
+    pub is_simulated: bool,
 }
 
 /// Live UI/lifecycle state for the UpdateHub self-updater.
@@ -285,6 +287,7 @@ pub fn simulated_experimental_release(i18n: I18n) -> SelfUpdateRelease {
         asset_size_bytes: None,
         checksums_url: None,
         expected_sha256: None,
+        is_simulated: true,
     }
 }
 

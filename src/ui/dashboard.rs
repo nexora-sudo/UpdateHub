@@ -260,15 +260,20 @@ pub fn show_dashboard(
                             |ui| {
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 2.0;
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&upd.app_name)
-                                                .size(14.5)
-                                                .strong()
-                                                .color(palette.text_primary),
-                                        )
-                                        .truncate(),
-                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&upd.app_name)
+                                                    .size(14.5)
+                                                    .strong()
+                                                    .color(palette.text_primary),
+                                            )
+                                            .truncate(),
+                                        );
+                                        if status == UpdateStatus::Failed {
+                                            update_status_badge(ui, palette, status, i18n);
+                                        }
+                                    });
                                     ui.horizontal(|ui| {
                                         ui.add(
                                             egui::Label::new(
@@ -297,8 +302,12 @@ pub fn show_dashboard(
                                     } else {
                                         let can_run = winget_status.available
                                             && upd.source == crate::core::models::AppSource::WinGet;
-                                        if primary_button(ui, palette, i18n.update(), can_run)
-                                            .clicked()
+                                        let btn_label = if status == UpdateStatus::Failed {
+                                            i18n.retry()
+                                        } else {
+                                            i18n.update()
+                                        };
+                                        if primary_button(ui, palette, btn_label, can_run).clicked()
                                         {
                                             actions.update_single = Some((*upd).clone());
                                         }
@@ -314,17 +323,34 @@ pub fn show_dashboard(
                             },
                         );
 
-                        if let Some(p) = progress
-                            && p.status.is_active()
-                        {
-                            ui.add_space(8.0);
-                            fluent_progress_bar(ui, palette, p.progress_fraction, palette.accent);
-                            ui.add_space(3.0);
-                            ui.label(
-                                RichText::new(&p.stage_message)
-                                    .size(11.5)
-                                    .color(palette.text_secondary),
-                            );
+                        if let Some(p) = progress {
+                            if p.status.is_active() {
+                                ui.add_space(8.0);
+                                fluent_progress_bar(
+                                    ui,
+                                    palette,
+                                    p.progress_fraction,
+                                    palette.accent,
+                                );
+                                ui.add_space(3.0);
+                                ui.label(
+                                    RichText::new(&p.stage_message)
+                                        .size(11.5)
+                                        .color(palette.text_secondary),
+                                );
+                            } else if p.status == UpdateStatus::Failed
+                                && let Some(err_msg) = &p.error_message
+                            {
+                                ui.add_space(8.0);
+                                alert_banner(
+                                    ui,
+                                    Icon::XCircle,
+                                    palette.error,
+                                    palette.error_subtle,
+                                    palette.text_primary,
+                                    err_msg,
+                                );
+                            }
                         }
                     });
                     ui.add_space(8.0);

@@ -24,7 +24,7 @@
 ### ✨ Recursos
 - **Detecção unificada** de programas via Registro do Windows (HKLM 64/32-bit e HKCU), **WinGet** e Microsoft Store/MSIX, sem duplicatas.
 - **Integração real com o WinGet**: atualizações individuais ou em lote, progresso em tempo real, códigos de erro oficiais e **verificação da versão instalada após a atualização**.
-- **Interface Fluent** (egui + wgpu) com tema Escuro/Claro/Sistema e idiomas **Português** e **English**.
+- **Interface Fluent** (egui + wgpu) com tema Escuro/Claro/Sistema e idiomas **Português**, **English** e **简体中文**.
 - **Histórico** de atualizações e verificações em **SQLite** (WAL, migrações e recuperação automática de banco corrompido).
 - **Notificações nativas do Windows**, verificação automática agendada e inicialização com o Windows.
 - **Atualizador próprio do UpdateHub** (separado do atualizador de apps de terceiros) via **GitHub Releases**, com canais **Estável** e **Experimental**, `UPDATE LOG` e validação de integridade **SHA-256**.
@@ -59,7 +59,7 @@ Mais detalhes em [docs/BUILDING.md](docs/BUILDING.md) e [docs/INSTALL.md](docs/I
 ### ✨ Features
 - **Unified discovery** from the Windows Registry (HKLM 64/32-bit and HKCU), **WinGet**, and Microsoft Store/MSIX — deduplicated.
 - **Real WinGet integration**: single or batch updates, live progress, official exit-code mapping, and **post-update installed-version verification**.
-- **Fluent UI** (egui + wgpu) with Dark/Light/System themes and **Português** / **English** localization.
+- **Fluent UI** (egui + wgpu) with Dark/Light/System themes and **Português** / **English** / **简体中文** localization.
 - **History** of updates and scans in **SQLite** (WAL, migrations, automatic corrupt-database recovery).
 - **Native Windows notifications**, scheduled background checks, and launch-at-startup.
 - **UpdateHub's own updater** (fully separate from the third-party app updater) via **GitHub Releases**, with **Stable** and **Experimental** channels, an `UPDATE LOG`, and **SHA-256** integrity validation.

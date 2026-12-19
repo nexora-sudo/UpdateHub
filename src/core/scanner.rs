@@ -11,6 +11,7 @@ use crate::database::Database;
 use crate::integrations::custom::{CustomUpdateCandidate, fetch_custom_source_metadata};
 use crate::integrations::registry::{RegistryAppEntry, scan_installed_registry_apps};
 use crate::integrations::winget::{self, WinGetListEntry, WinGetUpgradeEntry};
+use crate::utils::i18n::I18n;
 use crate::utils::security::{parse_safe_uninstall_command, validate_package_id};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -33,6 +34,7 @@ pub struct ScanResult {
 pub async fn run_full_scan(
     db: &Database,
     custom_sources: &[CustomSourceConfig],
+    i18n: I18n,
 ) -> Result<ScanResult> {
     let started_at = Utc::now();
     info!("Starting full system scan (Registry + WinGet + Custom sources)");
@@ -50,7 +52,7 @@ pub async fn run_full_scan(
             Ok(v) => v,
             Err(e) => {
                 warn!(error = %e, "winget list failed during scan");
-                warn_msg = Some(e.to_string());
+                warn_msg = Some(e.user_message(i18n));
                 Vec::new()
             }
         };
@@ -59,7 +61,7 @@ pub async fn run_full_scan(
             Err(e) => {
                 warn!(error = %e, "winget upgrade check failed during scan");
                 if warn_msg.is_none() {
-                    warn_msg = Some(e.to_string());
+                    warn_msg = Some(e.user_message(i18n));
                 }
                 Vec::new()
             }

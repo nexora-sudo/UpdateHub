@@ -149,8 +149,8 @@ pub fn show_applications(
 
     ui.add_space(12.0);
 
-    // Filter and sort applications
-    let query_lower = state.search_query.trim().to_ascii_lowercase();
+    // Filter and sort applications (full Unicode lowercase matching for PT-BR accents & CJK)
+    let query_lower = state.search_query.trim().to_lowercase();
     let mut filtered: Vec<&Application> = applications
         .iter()
         .filter(|app| {
@@ -163,15 +163,15 @@ pub fn show_applications(
                 return false;
             }
             if !query_lower.is_empty() {
-                let in_name = app.name.to_ascii_lowercase().contains(&query_lower);
+                let in_name = app.name.to_lowercase().contains(&query_lower);
                 let in_pub = app
                     .publisher
                     .as_deref()
-                    .is_some_and(|p| p.to_ascii_lowercase().contains(&query_lower));
+                    .is_some_and(|p| p.to_lowercase().contains(&query_lower));
                 let in_pkg = app
                     .package_id
                     .as_deref()
-                    .is_some_and(|p| p.to_ascii_lowercase().contains(&query_lower));
+                    .is_some_and(|p| p.to_lowercase().contains(&query_lower));
                 if !in_name && !in_pub && !in_pkg {
                     return false;
                 }
@@ -399,8 +399,9 @@ pub fn show_applications(
 
     // Confirmation modal before invoking an official uninstaller
     if let Some(target_app) = state.confirm_uninstall.clone() {
-        let mut close_dialog = false;
+        let mut close_dialog = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
         egui::Window::new(i18n.uninstall_confirm_title())
+            .id(egui::Id::unique("confirm_uninstall_dialog"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
@@ -408,17 +409,23 @@ pub fn show_applications(
             .max_width(430.0)
             .show(ui.ctx(), |ui| {
                 ui.add_space(6.0);
-                ui.label(
-                    RichText::new(&target_app.name)
-                        .size(16.0)
-                        .strong()
-                        .color(palette.text_primary),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&target_app.name)
+                            .size(16.0)
+                            .strong()
+                            .color(palette.text_primary),
+                    )
+                    .wrap(),
                 );
                 ui.add_space(6.0);
-                ui.label(
-                    RichText::new(i18n.uninstall_confirm_body())
-                        .size(13.0)
-                        .color(palette.text_secondary),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(i18n.uninstall_confirm_body())
+                            .size(13.0)
+                            .color(palette.text_secondary),
+                    )
+                    .wrap(),
                 );
                 ui.add_space(16.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

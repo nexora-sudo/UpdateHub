@@ -98,7 +98,7 @@ pub fn show_self_update_card(
 
         ui.add_space(14.0);
 
-        render_version_block(ui, palette, i18n, channel, state.available_release());
+        render_version_block(ui, palette, i18n, state.available_release());
 
         if let Some(release) = state.available_release() {
             render_update_log_block(
@@ -126,7 +126,7 @@ pub fn show_self_update_modal(
     palette: Palette,
     i18n: I18n,
     brand_logo: Option<&TextureHandle>,
-    channel: SelfUpdateChannel,
+    _channel: SelfUpdateChannel,
     repo: &str,
     state: &SelfUpdateState,
 ) -> SelfUpdateCardActions {
@@ -156,7 +156,7 @@ pub fn show_self_update_modal(
             ui.painter().rect_filled(rect, CornerRadius::ZERO, dim);
         });
 
-    let is_experimental_release = release.is_prerelease || channel.is_experimental();
+    let is_experimental_release = release.is_prerelease;
     let modal_width = (screen_rect.width() - 64.0).clamp(380.0, 520.0);
 
     Area::new(egui::Id::unique("updatehub_self_update_modal"))
@@ -242,7 +242,7 @@ pub fn show_self_update_modal(
                     ui.add_space(16.0);
 
                     // Version & Channel comparison block (no "Informação"/"Valor" headers)
-                    render_version_block(ui, palette, i18n, channel, Some(release));
+                    render_version_block(ui, palette, i18n, Some(release));
 
                     // Structured UPDATE LOG
                     render_update_log_block(
@@ -286,7 +286,6 @@ fn render_version_block(
     ui: &mut Ui,
     palette: Palette,
     i18n: I18n,
-    channel: SelfUpdateChannel,
     available: Option<&SelfUpdateRelease>,
 ) {
     Frame::new()
@@ -320,7 +319,7 @@ fn render_version_block(
 
             // Row 2: Nova versão -> highlighted version pill
             if let Some(release) = available {
-                let is_exp = release.is_prerelease || channel.is_experimental();
+                let is_exp = release.is_prerelease;
 
                 ui.add_space(8.0);
                 ui.painter().hline(
@@ -459,10 +458,13 @@ fn render_state_footer(
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                 paint_icon(ui.painter(), rect, Icon::CheckCircle, palette.success);
-                ui.label(
-                    RichText::new(i18n.self_update_up_to_date())
-                        .size(13.0)
-                        .color(palette.text_primary),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(i18n.self_update_up_to_date())
+                            .size(13.0)
+                            .color(palette.text_primary),
+                    )
+                    .wrap(),
                 );
             });
             ui.add_space(3.0);
@@ -604,11 +606,14 @@ fn render_state_footer(
                             let (rect, _) =
                                 ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                             paint_icon(ui.painter(), rect, Icon::CheckCircle, palette.success);
-                            ui.label(
-                                RichText::new(i18n.self_update_ready_title())
-                                    .size(13.0)
-                                    .strong()
-                                    .color(palette.text_primary),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(i18n.self_update_ready_title())
+                                        .size(13.0)
+                                        .strong()
+                                        .color(palette.text_primary),
+                                )
+                                .wrap(),
                             );
                         });
                         let short = &verified_sha256[..verified_sha256.len().min(16)];

@@ -294,9 +294,10 @@ pub async fn list_upgrades() -> Result<Vec<WinGetUpgradeEntry>, WinGetError> {
 
     let entries = parse_winget_upgrade_output(&stdout);
     if entries.is_empty() && !out.status.success() {
-        // Exit code 0x8A150014 / 0x8A15002B when no upgrades exist is normal in some WinGet versions.
+        // Exit code 0x8A15002B / 0x8A150063 (and 0x8A150014 on some WinGet builds)
+        // simply means no applicable updates exist right now.
         let code = out.status.code().unwrap_or(-1);
-        if is_no_updates_code(code) {
+        if is_no_updates_code(code) || code as u32 == 0x8A15_0014 {
             return Ok(Vec::new());
         }
         return Err(classify_winget_failure(
@@ -559,7 +560,9 @@ pub fn classify_winget_failure(code: Option<i32>, package_id: &str, output: &str
         _ => {}
     }
 
-    if lower.contains("hash") && (lower.contains("mismatch") || lower.contains("não corresponde"))
+    if (lower.contains("hash") && (lower.contains("mismatch") || lower.contains("não corresponde")))
+        || output.contains("哈希不匹配")
+        || output.contains("哈希值不匹配")
     {
         return WinGetError::HashMismatch(package_id.to_string());
     }
@@ -569,12 +572,16 @@ pub fn classify_winget_failure(code: Option<i32>, package_id: &str, output: &str
         || lower.contains("elevação")
         || lower.contains("access is denied")
         || lower.contains("acesso negado")
+        || output.contains("管理员")
+        || output.contains("拒绝访问")
     {
         return WinGetError::ElevationRequired(package_id.to_string());
     }
     if lower.contains("no installed package found")
         || lower.contains("nenhum pacote instalado encontrado")
         || lower.contains("no package found")
+        || output.contains("找不到已安装的程序包")
+        || output.contains("找不到与输入条件匹配的已安装程序包")
     {
         return WinGetError::PackageNotFound(package_id.to_string());
     }
@@ -583,10 +590,15 @@ pub fn classify_winget_failure(code: Option<i32>, package_id: &str, output: &str
         || lower.contains("rede")
         || lower.contains("failed to connect")
         || lower.contains("dns")
+        || output.contains("网络")
+        || output.contains("无法连接")
     {
         return WinGetError::NetworkFailure(extract_error_summary(output));
     }
-    if lower.contains("currently running") || lower.contains("em execução") {
+    if lower.contains("currently running")
+        || lower.contains("em execução")
+        || output.contains("正在运行")
+    {
         return WinGetError::PackageInUse(package_id.to_string());
     }
 
@@ -679,6 +691,9 @@ fn infer_stage_from_line(line: &str, current: UpdateStatus) -> (UpdateStatus, Op
         || lower.contains("instalando")
         || lower.contains("successfully verified installer hash")
         || lower.contains("hash do instalador verificado")
+        || line.contains("正在启动程序包安装")
+        || line.contains("正在安装")
+        || line.contains("已成功验证安装程序哈希")
     {
         return (UpdateStatus::Installing, progress.or(Some(0.75)));
     }
@@ -687,6 +702,8 @@ fn infer_stage_from_line(line: &str, current: UpdateStatus) -> (UpdateStatus, Op
         || lower.contains("baixando")
         || lower.contains("found ")
         || lower.contains("encontrado ")
+        || line.contains("正在下载")
+        || line.contains("已找到")
         || progress.is_some()
     {
         let next = if current == UpdateStatus::Installing {
@@ -761,24 +778,30 @@ enum ColumnKind {
 }
 
 fn classify_header_token(token: &str, positional_idx: usize, total_cols: usize) -> ColumnKind {
-    let lower = token.trim().to_ascii_lowercase();
-    if matches!(lower.as_str(), "name" | "nome" | "nombre" | "nom") {
+    let trimmed = token.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "name" | "nome" | "nombre" | "nom")
+        || matches!(trimmed, "名称" | "名稱")
+    {
         return ColumnKind::Name;
     }
     if matches!(lower.as_str(), "id") {
         return ColumnKind::Id;
     }
-    if lower.starts_with("vers") {
+    if lower.starts_with("vers") || trimmed == "版本" {
         return ColumnKind::Version;
     }
     if lower.starts_with("avail")
         || lower.starts_with("dispon")
         || lower.starts_with("verfüg")
         || lower.starts_with("verfug")
+        || trimmed == "可用"
     {
         return ColumnKind::Available;
     }
-    if matches!(lower.as_str(), "source" | "origem" | "origen" | "quelle") {
+    if matches!(lower.as_str(), "source" | "origem" | "origen" | "quelle")
+        || matches!(trimmed, "源" | "來源")
+    {
         return ColumnKind::Source;
     }
 
@@ -792,6 +815,42 @@ fn classify_header_token(token: &str, positional_idx: usize, total_cols: usize) 
         (3, 4) => ColumnKind::Source,
         _ => ColumnKind::Unknown,
     }
+}
+
+/// Estimates terminal display column width (`2` for East Asian wide/CJK characters, `1` otherwise)
+/// so WinGet fixed-width tables stay aligned even under Chinese/Japanese/Korean Windows locales.
+fn char_display_width(c: char) -> usize {
+    let code = c as u32;
+    if matches!(
+        code,
+        0x1100..=0x115F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x2FFFD
+            | 0x30000..=0x3FFFD
+    ) {
+        2
+    } else {
+        1
+    }
+}
+
+/// Removes any accidental trailing WinGet source token (`winget`, `msstore`) from a version string.
+pub fn sanitize_version_token(raw: &str) -> String {
+    let trimmed = raw.trim();
+    for suffix in [" winget", " msstore"] {
+        if trimmed.len() > suffix.len()
+            && trimmed[trimmed.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        {
+            return trimmed[..trimmed.len() - suffix.len()].trim().to_string();
+        }
+    }
+    trimmed.to_string()
 }
 
 /// Parses raw console output into clean lines (handling `\r` progress spinner overwrites).
@@ -809,28 +868,32 @@ fn normalize_winget_lines(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// Detects table column start offsets (in character indices) from the header line directly above `-----`.
+/// Detects table column start offsets (in display columns) from the header line directly above `-----`.
 fn parse_table_columns(header_line: &str) -> Vec<TableColumn> {
     let chars: Vec<char> = header_line.chars().collect();
     let mut raw_spans: Vec<(usize, String)> = Vec::new();
     let mut i = 0;
+    let mut col_pos = 0;
 
     while i < chars.len() {
         while i < chars.len() && chars[i] == ' ' {
+            col_pos += char_display_width(chars[i]);
             i += 1;
         }
         if i >= chars.len() {
             break;
         }
-        let start = i;
+        let start_col = col_pos;
         let mut label = String::new();
         while i < chars.len() && chars[i] != ' ' {
-            label.push(chars[i]);
+            let ch = chars[i];
+            label.push(ch);
+            col_pos += char_display_width(ch);
             i += 1;
         }
         let trimmed = label.trim().to_string();
         if !trimmed.is_empty() {
-            raw_spans.push((start, trimmed));
+            raw_spans.push((start_col, trimmed));
         }
     }
 
@@ -845,30 +908,28 @@ fn parse_table_columns(header_line: &str) -> Vec<TableColumn> {
         .collect()
 }
 
-/// Slices a row using character offsets rather than byte offsets so UTF-8 accented characters
-/// (`Versão`, `Disponível`, `Extensão`) never skew subsequent column boundaries.
+/// Slices a row using terminal display-column offsets so UTF-8 accented characters (`Versão`,
+/// `Disponível`) and wide CJK characters (`名称`, `版本`, `可用`, `源`) never skew column boundaries.
 fn slice_row_columns(line: &str, cols: &[TableColumn]) -> Vec<(ColumnKind, String)> {
-    let chars: Vec<char> = line.chars().collect();
-    let mut values = Vec::with_capacity(cols.len());
+    let mut values = vec![String::new(); cols.len()];
+    let mut col_pos = 0;
+    let mut col_idx = 0;
 
-    for (i, col) in cols.iter().enumerate() {
-        let start = col.start_char;
-        if start >= chars.len() {
-            values.push((col.kind, String::new()));
-            continue;
+    for ch in line.chars() {
+        let w = char_display_width(ch);
+        while col_idx + 1 < cols.len() && col_pos >= cols[col_idx + 1].start_char {
+            col_idx += 1;
         }
-        let end = cols
-            .get(i + 1)
-            .map(|next| next.start_char.min(chars.len()))
-            .unwrap_or(chars.len());
-        if start >= end {
-            values.push((col.kind, String::new()));
-            continue;
+        if col_pos >= cols[col_idx].start_char {
+            values[col_idx].push(ch);
         }
-        let val: String = chars[start..end].iter().collect();
-        values.push((col.kind, val.trim().to_string()));
+        col_pos += w;
     }
-    values
+
+    cols.iter()
+        .zip(values)
+        .map(|(c, v)| (c.kind, v.trim().to_string()))
+        .collect()
 }
 
 fn find_table_rows(raw: &str) -> Option<(Vec<TableColumn>, Vec<String>)> {
@@ -917,7 +978,10 @@ fn is_summary_footer(line: &str) -> bool {
             || lower.contains("atualizações disponíveis")
             || lower.contains("atualização disponível")
             || lower.contains("package(s) have version")
-            || lower.contains("pacote(s) têm"))
+            || lower.contains("pacote(s) têm")
+            || line.contains("个升级可用")
+            || line.contains("可用的升级")
+            || line.contains("个程序包"))
     {
         return true;
     }
@@ -925,6 +989,8 @@ fn is_summary_footer(line: &str) -> bool {
         || lower.starts_with("os seguintes pacotes")
         || lower.starts_with("no installed package")
         || lower.starts_with("nenhum pacote")
+        || line.starts_with("以下程序包")
+        || line.starts_with("找不到与输入条件")
 }
 
 /// Parses `winget list` tabular output (locale-independent).
@@ -946,8 +1012,10 @@ pub fn parse_winget_list_output(raw: &str) -> Vec<WinGetListEntry> {
             match kind {
                 ColumnKind::Name => name = value,
                 ColumnKind::Id => id = value,
-                ColumnKind::Version => version = value,
-                ColumnKind::Available if !value.is_empty() => available = Some(value),
+                ColumnKind::Version => version = sanitize_version_token(&value),
+                ColumnKind::Available if !value.is_empty() => {
+                    available = Some(sanitize_version_token(&value))
+                }
                 ColumnKind::Source if !value.is_empty() => source = Some(value),
                 _ => {}
             }
@@ -991,8 +1059,8 @@ pub fn parse_winget_upgrade_output(raw: &str) -> Vec<WinGetUpgradeEntry> {
             match kind {
                 ColumnKind::Name => name = value,
                 ColumnKind::Id => id = value,
-                ColumnKind::Version => installed_version = value,
-                ColumnKind::Available => available_version = value,
+                ColumnKind::Version => installed_version = sanitize_version_token(&value),
+                ColumnKind::Available => available_version = sanitize_version_token(&value),
                 ColumnKind::Source => source = value,
                 _ => {}
             }
@@ -1116,5 +1184,25 @@ Visual Studio Code               Microsoft.VisualStudioCode      1.95.0         
             classify_winget_failure(Some(1618), "Foo.Bar", ""),
             WinGetError::InstallerBusy
         ));
+    }
+
+    #[test]
+    fn sanitizes_source_suffix_and_parses_chinese_winget_table() {
+        assert_eq!(sanitize_version_token("3.15.3 winget"), "3.15.3");
+        assert_eq!(sanitize_version_token("1.0.0 msstore"), "1.0.0");
+        assert_eq!(sanitize_version_token("2.47.1"), "2.47.1");
+
+        // Wide CJK headers/values padded by console display columns (2 cells per CJK glyph)
+        let sample = "名称              ID                   版本    可用    源\n\
+--------------------------------------------------------------\n\
+微信              Tencent.WeChat       3.9.10  3.9.12  winget\n\
+1 个可用的升级。\n";
+        let upgrades = parse_winget_upgrade_output(sample);
+        assert_eq!(upgrades.len(), 1);
+        assert_eq!(upgrades[0].name, "微信");
+        assert_eq!(upgrades[0].id, "Tencent.WeChat");
+        assert_eq!(upgrades[0].installed_version, "3.9.10");
+        assert_eq!(upgrades[0].available_version, "3.9.12");
+        assert_eq!(upgrades[0].source, "winget");
     }
 }

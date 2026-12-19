@@ -11,10 +11,11 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "initial_schema",
-    sql: r#"
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "initial_schema",
+        sql: r#"
             CREATE TABLE IF NOT EXISTS Applications (
                 id                      TEXT PRIMARY KEY,
                 name                    TEXT NOT NULL,
@@ -94,7 +95,45 @@ const MIGRATIONS: &[Migration] = &[Migration {
             CREATE INDEX IF NOT EXISTS idx_scan_history_finished_at
                 ON ScanHistory (finished_at DESC);
         "#,
-}];
+    },
+    Migration {
+        version: 2,
+        name: "strip_legacy_source_suffix_from_versions",
+        sql: r#"
+            UPDATE Applications
+            SET version = TRIM(SUBSTR(version, 1, LENGTH(version) - 7))
+            WHERE LOWER(version) LIKE '% winget';
+
+            UPDATE Applications
+            SET version = TRIM(SUBSTR(version, 1, LENGTH(version) - 8))
+            WHERE LOWER(version) LIKE '% msstore';
+
+            UPDATE Updates
+            SET installed_version = TRIM(SUBSTR(installed_version, 1, LENGTH(installed_version) - 7))
+            WHERE LOWER(installed_version) LIKE '% winget';
+
+            UPDATE Updates
+            SET available_version = TRIM(SUBSTR(available_version, 1, LENGTH(available_version) - 7))
+            WHERE LOWER(available_version) LIKE '% winget';
+
+            UPDATE UpdateHistory
+            SET previous_version = TRIM(SUBSTR(previous_version, 1, LENGTH(previous_version) - 7))
+            WHERE LOWER(previous_version) LIKE '% winget';
+
+            UPDATE UpdateHistory
+            SET new_version = TRIM(SUBSTR(new_version, 1, LENGTH(new_version) - 7))
+            WHERE LOWER(new_version) LIKE '% winget';
+
+            UPDATE UpdateHistory
+            SET previous_version = TRIM(SUBSTR(previous_version, 1, LENGTH(previous_version) - 8))
+            WHERE LOWER(previous_version) LIKE '% msstore';
+
+            UPDATE UpdateHistory
+            SET new_version = TRIM(SUBSTR(new_version, 1, LENGTH(new_version) - 8))
+            WHERE LOWER(new_version) LIKE '% msstore';
+        "#,
+    },
+];
 
 /// Applies all pending schema migrations inside individual transactions.
 pub fn run_migrations(conn: &mut Connection) -> Result<()> {

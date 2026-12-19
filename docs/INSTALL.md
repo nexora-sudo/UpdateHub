@@ -12,7 +12,7 @@
 1. Download the latest `UpdateHub-vX.Y.Z-windows-x64.zip` from the GitHub **Releases** page.
 2. Verify the SHA-256 checksum against `SHA256SUMS.txt`:
    ```powershell
-   Get-FileHash .\UpdateHub-v0.1.0-windows-x64.zip -Algorithm SHA256
+   Get-FileHash .\UpdateHub-v1.1.0-windows-x64.zip -Algorithm SHA256
    ```
 3. Extract the archive to a permanent folder (e.g., `C:\Tools\UpdateHub\`).
 4. Run `updatehub.exe`.
