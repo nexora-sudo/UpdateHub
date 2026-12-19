@@ -13,6 +13,7 @@ use crate::ui::components::controls::{
 };
 use crate::ui::dashboard::format_local_datetime;
 use crate::ui::icons::{Icon, paint_icon};
+use crate::ui::motion::{PresenceController, scale_around};
 use crate::ui::theme::Palette;
 use crate::utils::i18n::I18n;
 use egui::{
@@ -119,12 +120,14 @@ pub fn show_self_update_card(
 }
 
 /// Renders a sleek, centered Fluent popup modal ("telinha") when an UpdateHub release is available,
-/// showing the current vs new version, whether it is Experimental or Stable, the `UPDATE LOG`,
-/// and install/progress/dismiss actions.
+/// with smooth entrance & dismissal fade + scale animation, showing the current vs new version,
+/// whether it is Experimental or Stable, the `UPDATE LOG`, and install/progress/dismiss actions.
+#[allow(clippy::too_many_arguments)]
 pub fn show_self_update_modal(
     ctx: &egui::Context,
     palette: Palette,
     i18n: I18n,
+    presence: &PresenceController,
     brand_logo: Option<&TextureHandle>,
     _channel: SelfUpdateChannel,
     repo: &str,
@@ -136,38 +139,46 @@ pub fn show_self_update_modal(
         return actions;
     };
 
+    let opacity = presence.opacity();
+    if opacity <= 0.001 {
+        return actions;
+    }
+
     if !state.is_busy() && ctx.input(|i| i.key_pressed(Key::Escape)) {
         actions.close_modal = true;
     }
 
     let screen_rect = ctx.content_rect();
 
-    // Soft dimmed backdrop preventing background clicks while the popup is open
+    // Soft dimmed backdrop with smooth fade preventing background clicks while open
     Area::new(egui::Id::unique("updatehub_self_update_backdrop"))
         .order(Order::Middle)
         .fixed_pos(screen_rect.min)
         .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(screen_rect.size(), Sense::click());
-            let dim = if palette.is_dark {
-                Color32::from_black_alpha(155)
-            } else {
-                Color32::from_black_alpha(95)
-            };
+            let (rect, resp) = ui.allocate_exact_size(screen_rect.size(), Sense::click());
+            let base_alpha = if palette.is_dark { 155.0 } else { 95.0 };
+            let dim = Color32::from_black_alpha((base_alpha * opacity).round() as u8);
             ui.painter().rect_filled(rect, CornerRadius::ZERO, dim);
+            if !state.is_busy() && resp.clicked() {
+                actions.close_modal = true;
+            }
         });
 
     let is_experimental_release = release.is_prerelease;
     let modal_width = (screen_rect.width() - 64.0).clamp(380.0, 520.0);
 
-    Area::new(egui::Id::unique("updatehub_self_update_modal"))
+    let area_resp = Area::new(egui::Id::unique("updatehub_self_update_modal"))
         .order(Order::Foreground)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
+            ui.multiply_opacity(opacity);
             let shadow = Shadow {
                 offset: [0, 12],
                 blur: 32,
                 spread: 2,
-                color: Color32::from_black_alpha(if palette.is_dark { 150 } else { 55 }),
+                color: Color32::from_black_alpha(
+                    ((if palette.is_dark { 150.0 } else { 55.0 }) * opacity).round() as u8,
+                ),
             };
 
             Frame::new()
@@ -260,6 +271,13 @@ pub fn show_self_update_modal(
                     render_state_footer(ui, palette, i18n, repo, state, &mut actions, true);
                 });
         });
+
+    let modal_tf = scale_around(
+        area_resp.response.rect.center(),
+        presence.scale(0.94),
+        vec2(0.0, presence.y_offset(14.0)),
+    );
+    ctx.transform_layer_shapes_after_rounding(area_resp.response.layer_id, modal_tf);
 
     actions
 }

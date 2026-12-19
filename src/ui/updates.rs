@@ -4,7 +4,7 @@
 use crate::core::models::{AppSource, AvailableUpdate, UpdateProgress, UpdateStatus, WinGetStatus};
 use crate::ui::components::badges::{pill_badge, update_status_badge, version_transition};
 use crate::ui::components::cards::{
-    alert_banner, card_frame, empty_state_card, list_item_frame, page_header,
+    alert_banner, card_frame, empty_state_card, interactive_list_card, page_header,
 };
 use crate::ui::components::controls::{
     danger_button, fluent_progress_bar, fluent_spinner, icon_action_button, primary_button,
@@ -248,8 +248,7 @@ pub fn show_updates(
                 let is_active = status.is_active();
                 let is_winget = upd.source == AppSource::WinGet;
 
-                list_item_frame(palette).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                interactive_list_card(ui, palette, ("upd_row", &upd.app_id), |ui| {
                     let mut remove_from_selected = false;
                     let mut toggle_select: Option<bool> = None;
                     egui::Sides::new().shrink_left().spacing(12.0).show(
@@ -440,8 +439,7 @@ pub fn show_updates(
             if !recent_completed.is_empty() {
                 ui.add_space(10.0);
                 for p in recent_completed {
-                    list_item_frame(palette).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+                    interactive_list_card(ui, palette, ("upd_done", &p.app_id), |ui| {
                         egui::Sides::new().shrink_left().spacing(12.0).show(
                             ui,
                             |ui| {

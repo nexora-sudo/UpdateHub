@@ -3,9 +3,9 @@
 use crate::core::models::{ScanHistoryEntry, UpdateHistoryEntry, UpdateOutcome};
 use crate::ui::components::badges::{outcome_badge, pill_badge, version_transition};
 use crate::ui::components::cards::{
-    alert_banner, card_frame, empty_state_card, list_item_frame, page_header,
+    alert_banner, card_frame, empty_state_card, interactive_list_card, page_header,
 };
-use crate::ui::components::controls::{icon_action_button, secondary_button};
+use crate::ui::components::controls::{animated_tab_pill, icon_action_button, secondary_button};
 use crate::ui::dashboard::format_local_datetime;
 use crate::ui::icons::Icon;
 use crate::ui::theme::Palette;
@@ -162,8 +162,7 @@ fn show_update_history_tab(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for entry in filtered {
-                list_item_frame(palette).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                interactive_list_card(ui, palette, ("hist_row", entry.id), |ui| {
                     egui::Sides::new().shrink_left().spacing(12.0).show(
                         ui,
                         |ui| {
@@ -318,8 +317,7 @@ fn show_scan_history_tab(ui: &mut Ui, palette: Palette, i18n: I18n, scans: &[Sca
                     .num_milliseconds() as f32
                     / 1000.0;
 
-                list_item_frame(palette).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                interactive_list_card(ui, palette, ("scan_row", scan.id), |ui| {
                     egui::Sides::new().shrink_left().spacing(12.0).show(
                         ui,
                         |ui| {
@@ -374,28 +372,5 @@ fn show_scan_history_tab(ui: &mut Ui, palette: Palette, i18n: I18n, scans: &[Sca
 }
 
 fn tab_pill(ui: &mut Ui, palette: Palette, label: &str, active: bool) -> bool {
-    let fill = if active {
-        palette.accent
-    } else {
-        palette.bg_elevated
-    };
-    let text_color = if active {
-        palette.accent_text
-    } else {
-        palette.text_secondary
-    };
-    let stroke = if active {
-        Stroke::NONE
-    } else {
-        Stroke::new(1.0, palette.border)
-    };
-
-    ui.add(
-        egui::Button::new(RichText::new(label).size(12.5).strong().color(text_color))
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(CornerRadius::same(8))
-            .min_size(egui::vec2(0.0, 30.0)),
-    )
-    .clicked()
+    animated_tab_pill(ui, palette, label, active, 30.0)
 }

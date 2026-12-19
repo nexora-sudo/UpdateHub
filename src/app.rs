@@ -24,6 +24,10 @@ use crate::ui::components::sidebar::{NavPage, show_sidebar};
 use crate::ui::dashboard::show_dashboard;
 use crate::ui::history::{HistoryViewState, show_history};
 use crate::ui::icons::{Icon, load_brand_logo_texture, paint_icon};
+use crate::ui::motion::{
+    AnimationManager, BackdropUniforms, detect_reduced_motion, init_gpu_backdrop,
+    paint_gpu_backdrop,
+};
 use crate::ui::self_update_card::{SelfUpdateCardActions, show_self_update_modal};
 use crate::ui::settings::{SettingsViewState, show_settings};
 use crate::ui::theme::{Palette, apply_theme, configure_fonts};
@@ -86,9 +90,11 @@ pub struct UpdateHubApp {
     history_view: HistoryViewState,
     settings_view: SettingsViewState,
 
-    // Diagnostics & feedback
+    // Diagnostics, motion engine & feedback
     brand_logo: Option<TextureHandle>,
     gpu_renderer_info: String,
+    gpu_backdrop_ready: bool,
+    motion: AnimationManager,
     toast_banner: Option<(bool, String, Instant)>,
 
     // Async bridges
@@ -123,7 +129,15 @@ impl UpdateHubApp {
                 format!("{} ({:?})", info.name, info.backend)
             })
             .unwrap_or_else(|| "wgpu".to_string());
-        info!(renderer = %gpu_renderer_info, "Initialized GPU renderer");
+        let gpu_backdrop_ready = init_gpu_backdrop(cc.wgpu_render_state.as_ref());
+        let reduced_motion = detect_reduced_motion();
+        info!(
+            renderer = %gpu_renderer_info,
+            gpu_backdrop_ready,
+            reduced_motion,
+            "Initialized GPU renderer and motion engine"
+        );
+        let motion = AnimationManager::new(palette.is_dark, reduced_motion);
 
         // Load cached state from SQLite immediately so startup is instantaneous.
         let applications = db.list_applications().unwrap_or_default();
@@ -182,6 +196,8 @@ impl UpdateHubApp {
             settings_view: SettingsViewState::default(),
             brand_logo,
             gpu_renderer_info,
+            gpu_backdrop_ready,
+            motion,
             toast_banner: None,
             event_tx,
             event_rx,
@@ -818,11 +834,15 @@ impl eframe::App for UpdateHubApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events(ctx);
 
-        // Auto-dismiss transient toast banner after 6 seconds
-        if let Some((_, _, shown_at)) = &self.toast_banner
-            && shown_at.elapsed() >= Duration::from_secs(6)
-        {
-            self.toast_banner = None;
+        // Auto-dismiss transient toast banner after 6 seconds (without polling while idle)
+        if let Some((_, _, shown_at)) = &self.toast_banner {
+            let elapsed = shown_at.elapsed();
+            if elapsed >= Duration::from_secs(6) {
+                self.toast_banner = None;
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(Duration::from_secs(6) - elapsed);
+            }
         }
     }
 
@@ -831,6 +851,28 @@ impl eframe::App for UpdateHubApp {
         let palette = self.palette;
         let i18n = self.i18n();
         let pending_count = self.updates.iter().filter(|u| !u.is_ignored).count();
+
+        let any_active_op = self.is_scanning
+            || self.uninstalling_app_id.is_some()
+            || self.self_update_state.is_busy()
+            || self.progress_map.values().any(|p| p.status.is_active());
+        let toast_active = self
+            .toast_banner
+            .as_ref()
+            .map(|(ok, msg, _)| (*ok, msg.clone()));
+        let show_update_banner = self.current_page != NavPage::About
+            && self.self_update_state.available_release().is_some();
+
+        self.motion.begin_frame(
+            &ctx,
+            self.current_page,
+            palette.is_dark,
+            any_active_op,
+            self.self_update_modal_open && self.self_update_state.available_release().is_some(),
+            self.apps_view.confirm_uninstall.is_some(),
+            toast_active.as_ref(),
+            show_update_banner,
+        );
 
         // Fixed Left Navigation Sidebar
         let sidebar_frame = Frame::new()
@@ -855,6 +897,7 @@ impl eframe::App for UpdateHubApp {
                     ui,
                     palette,
                     i18n,
+                    &mut self.motion,
                     self.brand_logo.as_ref(),
                     &mut self.current_page,
                     pending_count,
@@ -865,8 +908,14 @@ impl eframe::App for UpdateHubApp {
                 toggle_theme_now = out.toggle_theme;
             });
 
-        if self.current_page != prev_page && prev_page == NavPage::Applications {
-            self.apps_view.confirm_uninstall = None;
+        if self.current_page != prev_page {
+            if prev_page == NavPage::Applications {
+                self.apps_view.confirm_uninstall = None;
+            }
+            // Start page transition immediately on the same frame the user clicks a sidebar item
+            self.motion
+                .page
+                .update(self.current_page, 0.0, self.motion.reduced_motion);
         }
 
         if toggle_theme_now {
@@ -898,293 +947,370 @@ impl eframe::App for UpdateHubApp {
             }
         }
 
-        // Main Content Canvas
-        let central_frame = Frame::new()
-            .fill(palette.bg_canvas)
-            .inner_margin(Margin::symmetric(28, 24));
+        // Main Content Canvas with edge-to-edge custom WGSL GPU ambient backdrop
+        let outer_canvas_frame = Frame::new().fill(if self.gpu_backdrop_ready {
+            egui::Color32::TRANSPARENT
+        } else {
+            palette.bg_canvas
+        });
 
         egui::CentralPanel::default()
-            .frame(central_frame)
+            .frame(outer_canvas_frame)
             .show(ui, |ui| {
-                // Discreet self-update availability bar when a new UpdateHub version is found
-                if self.current_page != NavPage::About
-                    && let Some(release) = self.self_update_state.available_release().cloned()
-                {
-                    let (accent, bg) = if release.is_prerelease {
-                        (palette.warning, palette.warning_subtle)
-                    } else {
-                        (palette.accent, palette.accent_subtle)
-                    };
-                    Frame::new()
-                        .fill(bg)
-                        .stroke(Stroke::new(1.0, accent.gamma_multiply(0.5)))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::symmetric(14, 9))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            egui::Sides::new().shrink_left().spacing(12.0).show(
-                                ui,
-                                |ui| {
-                                    ui.horizontal(|ui| {
-                                        let (rect, _) = ui.allocate_exact_size(
-                                            vec2(16.0, 16.0),
-                                            egui::Sense::hover(),
+                let canvas_rect = ui.max_rect();
+                let screen_rect = ctx.content_rect();
+                let ptr_px_x =
+                    screen_rect.min.x + self.motion.pointer_x.value * screen_rect.width();
+                let ptr_px_y =
+                    screen_rect.min.y + self.motion.pointer_y.value * screen_rect.height();
+                let canvas_ptr_uv = [
+                    ((ptr_px_x - canvas_rect.min.x) / canvas_rect.width().max(1.0)).clamp(0.0, 1.0),
+                    ((ptr_px_y - canvas_rect.min.y) / canvas_rect.height().max(1.0))
+                        .clamp(0.0, 1.0),
+                ];
+                let uniforms = BackdropUniforms::from_palette(
+                    palette,
+                    self.motion.elapsed,
+                    self.motion.theme_darkness.value(),
+                    self.motion.scan_energy.value,
+                    self.motion.modal_dim.value,
+                    canvas_ptr_uv,
+                    canvas_rect,
+                    self.motion.reduced_motion,
+                );
+                paint_gpu_backdrop(ui, canvas_rect, uniforms, self.gpu_backdrop_ready);
+
+                Frame::new()
+                    .inner_margin(Margin::symmetric(28, 24))
+                    .show(ui, |ui| {
+                        // Animated discreet self-update availability bar
+                        if self.motion.update_banner_presence.is_mounted()
+                            && self.current_page != NavPage::About
+                            && let Some(release) =
+                                self.self_update_state.available_release().cloned()
+                        {
+                            let banner_opacity = self.motion.update_banner_presence.opacity();
+                            let banner_y = -self.motion.update_banner_presence.y_offset(8.0);
+                            let banner_tf =
+                                egui::emath::TSTransform::from_translation(vec2(0.0, banner_y));
+                            let (accent, bg) = if release.is_prerelease {
+                                (palette.warning, palette.warning_subtle)
+                            } else {
+                                (palette.accent, palette.accent_subtle)
+                            };
+                            ui.with_visual_transform(banner_tf, |ui| {
+                                ui.multiply_opacity(banner_opacity);
+                                Frame::new()
+                                    .fill(bg)
+                                    .stroke(Stroke::new(1.0, accent.gamma_multiply(0.5)))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::symmetric(14, 9))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        egui::Sides::new().shrink_left().spacing(12.0).show(
+                                            ui,
+                                            |ui| {
+                                                ui.horizontal(|ui| {
+                                                    let (rect, _) = ui.allocate_exact_size(
+                                                        vec2(16.0, 16.0),
+                                                        egui::Sense::hover(),
+                                                    );
+                                                    paint_icon(
+                                                        ui.painter(),
+                                                        rect,
+                                                        Icon::Updates,
+                                                        accent,
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{}: {} → {}",
+                                                            i18n.self_update_banner_available(),
+                                                            crate::APP_VERSION,
+                                                            release.version
+                                                        ))
+                                                        .size(13.0)
+                                                        .strong()
+                                                        .color(palette.text_primary),
+                                                    );
+                                                    if release.is_prerelease {
+                                                        pill_badge(
+                                                            ui,
+                                                            i18n.channel_experimental_badge(),
+                                                            palette.warning,
+                                                            palette.warning_subtle,
+                                                        );
+                                                    } else {
+                                                        pill_badge(
+                                                            ui,
+                                                            i18n.channel_stable_badge(),
+                                                            palette.success,
+                                                            palette.success_subtle,
+                                                        );
+                                                    }
+                                                });
+                                            },
+                                            |ui| {
+                                                if secondary_button(
+                                                    ui,
+                                                    palette,
+                                                    i18n.self_update_view_details(),
+                                                    true,
+                                                )
+                                                .clicked()
+                                                {
+                                                    self.self_update_modal_open = true;
+                                                }
+                                            },
                                         );
-                                        paint_icon(ui.painter(), rect, Icon::Updates, accent);
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{}: {} → {}",
-                                                i18n.self_update_banner_available(),
-                                                crate::APP_VERSION,
-                                                release.version
-                                            ))
-                                            .size(13.0)
-                                            .strong()
-                                            .color(palette.text_primary),
-                                        );
-                                        if release.is_prerelease {
-                                            pill_badge(
-                                                ui,
-                                                i18n.channel_experimental_badge(),
-                                                palette.warning,
-                                                palette.warning_subtle,
-                                            );
-                                        } else {
-                                            pill_badge(
-                                                ui,
-                                                i18n.channel_stable_badge(),
-                                                palette.success,
-                                                palette.success_subtle,
-                                            );
-                                        }
                                     });
-                                },
-                                |ui| {
-                                    if secondary_button(
+                            });
+                            ui.add_space(12.0);
+                        }
+
+                        // Animated transient in-app status toast (smooth entrance & dismissal)
+                        if self.motion.toast_presence.is_mounted()
+                            && let Some((ok, msg)) = self.motion.last_toast_content.clone()
+                        {
+                            let toast_opacity = self.motion.toast_presence.opacity();
+                            let toast_y = -self.motion.toast_presence.y_offset(10.0);
+                            let toast_tf =
+                                egui::emath::TSTransform::from_translation(vec2(0.0, toast_y));
+                            let (icon, accent, bg) = if ok {
+                                (Icon::CheckCircle, palette.success, palette.success_subtle)
+                            } else {
+                                (Icon::AlertTriangle, palette.error, palette.error_subtle)
+                            };
+                            ui.with_visual_transform(toast_tf, |ui| {
+                                ui.multiply_opacity(toast_opacity);
+                                alert_banner(ui, icon, accent, bg, palette.text_primary, &msg);
+                            });
+                            ui.add_space(12.0);
+                        }
+
+                        // Smooth directional fade + subtle horizontal slide page transition
+                        let page_opacity = self.motion.page.opacity();
+                        let page_slide_x = self.motion.page.slide_x();
+                        let page_tf =
+                            egui::emath::TSTransform::from_translation(vec2(page_slide_x, 0.0));
+                        let uninstall_presence = self.motion.uninstall_modal;
+
+                        let render_page = |ui: &mut egui::Ui, app: &mut Self| {
+                            if page_opacity < 0.999 {
+                                ui.multiply_opacity(page_opacity);
+                            }
+                            match app.current_page {
+                                NavPage::Overview => {
+                                    let stats = app.dashboard_stats();
+                                    let act = show_dashboard(
                                         ui,
                                         palette,
-                                        i18n.self_update_view_details(),
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.self_update_modal_open = true;
+                                        i18n,
+                                        &stats,
+                                        &app.updates,
+                                        &app.progress_map,
+                                        &app.winget_status,
+                                        app.is_scanning,
+                                        app.scan_warning.as_deref(),
+                                    );
+                                    if act.trigger_scan {
+                                        app.trigger_scan(ctx.clone());
                                     }
-                                },
-                            );
-                        });
-                    ui.add_space(12.0);
-                }
+                                    if let Some(upd) = act.update_single {
+                                        app.start_updates(vec![upd], ctx.clone());
+                                    }
+                                    if act.update_all {
+                                        let all: Vec<AvailableUpdate> = app
+                                            .updates
+                                            .iter()
+                                            .filter(|u| {
+                                                !u.is_ignored
+                                                    && u.source
+                                                        == crate::core::models::AppSource::WinGet
+                                            })
+                                            .cloned()
+                                            .collect();
+                                        app.start_updates(all, ctx.clone());
+                                        app.current_page = NavPage::Updates;
+                                    }
+                                    if act.navigate_to_updates {
+                                        app.current_page = NavPage::Updates;
+                                    }
+                                }
+                                NavPage::Applications => {
+                                    let act = show_applications(
+                                        ui,
+                                        palette,
+                                        i18n,
+                                        &uninstall_presence,
+                                        &mut app.apps_view,
+                                        &app.applications,
+                                        &app.updates,
+                                        app.is_scanning,
+                                        app.uninstalling_app_id.as_deref(),
+                                    );
+                                    if act.trigger_scan {
+                                        app.trigger_scan(ctx.clone());
+                                    }
+                                    if let Some(loc) = act.open_location
+                                        && let Err(err) =
+                                            open_in_file_explorer(std::path::Path::new(&loc))
+                                    {
+                                        app.show_toast(
+                                            false,
+                                            format!(
+                                                "{}: {err}",
+                                                i18n.tr(
+                                                    "Não foi possível abrir a pasta",
+                                                    "Failed to open folder",
+                                                    "无法打开文件夹"
+                                                )
+                                            ),
+                                        );
+                                    }
+                                    if let Some((app_id, pkg_id, ignored)) = act.toggle_ignore {
+                                        if let Err(err) =
+                                            app.db.set_ignored(&app_id, pkg_id.as_deref(), ignored)
+                                        {
+                                            app.show_toast(false, err.to_string());
+                                        } else {
+                                            app.reload_from_db();
+                                        }
+                                    }
+                                    if let Some(target) = act.uninstall_app {
+                                        app.start_uninstall(target, ctx.clone());
+                                    }
+                                    if act.navigate_to_updates {
+                                        app.current_page = NavPage::Updates;
+                                    }
+                                }
+                                NavPage::Updates => {
+                                    let act = show_updates(
+                                        ui,
+                                        palette,
+                                        i18n,
+                                        &mut app.updates_view,
+                                        &app.updates,
+                                        &app.progress_map,
+                                        &app.winget_status,
+                                        app.is_scanning,
+                                    );
+                                    if act.trigger_scan {
+                                        app.trigger_scan(ctx.clone());
+                                    }
+                                    if !act.update_batch.is_empty() {
+                                        app.start_updates(act.update_batch, ctx.clone());
+                                    }
+                                    if let Some(app_id) = act.cancel_update {
+                                        app.coordinator.cancel_update(&app_id);
+                                    }
+                                    if act.cancel_all {
+                                        app.coordinator.cancel_all();
+                                    }
+                                    if let Some((app_id, pkg_id, ignored)) = act.toggle_ignore {
+                                        if let Err(err) =
+                                            app.db.set_ignored(&app_id, pkg_id.as_deref(), ignored)
+                                        {
+                                            app.show_toast(false, err.to_string());
+                                        } else {
+                                            app.reload_from_db();
+                                        }
+                                    }
+                                }
+                                NavPage::History => {
+                                    show_history(
+                                        ui,
+                                        palette,
+                                        i18n,
+                                        &mut app.history_view,
+                                        &app.update_history,
+                                        &app.scan_history,
+                                    );
+                                }
+                                NavPage::Settings => {
+                                    let act = show_settings(
+                                        ui,
+                                        palette,
+                                        i18n,
+                                        &mut app.settings_draft,
+                                        &app.settings,
+                                        &mut app.settings_view,
+                                        app.self_update_state.is_busy(),
+                                    );
+                                    if let Some(new_settings) = act.save_settings {
+                                        app.apply_and_persist_settings(new_settings, &ctx);
+                                    }
+                                    if act.check_self_update {
+                                        app.trigger_self_update_check(ctx.clone(), false);
+                                    }
+                                    if act.test_notification {
+                                        send_test_notification(&app.settings);
+                                        app.settings_view.feedback_banner = Some((
+                                            true,
+                                            i18n.tr(
+                                                "Notificação de teste enviada para o Windows.",
+                                                "Test notification dispatched to Windows.",
+                                                "测试通知已发送至 Windows。",
+                                            )
+                                            .to_string(),
+                                        ));
+                                    }
+                                    if act.open_logs_folder {
+                                        let dir = logs_dir(&app.settings.storage_dir);
+                                        let _ = std::fs::create_dir_all(&dir);
+                                        if let Err(err) = open_in_file_explorer(&dir) {
+                                            app.settings_view.feedback_banner = Some((
+                                                false,
+                                                format!(
+                                                    "{}: {err}",
+                                                    i18n.tr(
+                                                        "Não foi possível abrir a pasta de logs",
+                                                        "Failed to open logs folder",
+                                                        "无法打开日志文件夹"
+                                                    )
+                                                ),
+                                            ));
+                                        }
+                                    }
+                                    if let Some(new_dir) = act.change_storage_dir {
+                                        app.relocate_storage_dir(new_dir, &ctx);
+                                    }
+                                }
+                                NavPage::About => {
+                                    let su_act = show_about(
+                                        ui,
+                                        palette,
+                                        i18n,
+                                        app.brand_logo.as_ref(),
+                                        &app.winget_status,
+                                        &app.settings.storage_dir,
+                                        &app.gpu_renderer_info,
+                                        app.settings.self_update_channel,
+                                        &app.settings.self_update_repo,
+                                        &app.self_update_state,
+                                    );
+                                    app.handle_self_update_actions(su_act, &ctx);
+                                }
+                            }
+                        };
 
-                // Transient in-app status toast
-                if let Some((ok, msg, _)) = self.toast_banner.clone() {
-                    let (icon, accent, bg) = if ok {
-                        (Icon::CheckCircle, palette.success, palette.success_subtle)
-                    } else {
-                        (Icon::AlertTriangle, palette.error, palette.error_subtle)
-                    };
-                    alert_banner(ui, icon, accent, bg, palette.text_primary, &msg);
-                    ui.add_space(12.0);
-                }
-
-                match self.current_page {
-                    NavPage::Overview => {
-                        let stats = self.dashboard_stats();
-                        let act = show_dashboard(
-                            ui,
-                            palette,
-                            i18n,
-                            &stats,
-                            &self.updates,
-                            &self.progress_map,
-                            &self.winget_status,
-                            self.is_scanning,
-                            self.scan_warning.as_deref(),
-                        );
-                        if act.trigger_scan {
-                            self.trigger_scan(ctx.clone());
+                        if page_tf != egui::emath::TSTransform::IDENTITY || page_opacity < 0.999 {
+                            ui.with_visual_transform(page_tf, |ui| render_page(ui, self));
+                        } else {
+                            render_page(ui, self);
                         }
-                        if let Some(upd) = act.update_single {
-                            self.start_updates(vec![upd], ctx.clone());
-                        }
-                        if act.update_all {
-                            let all: Vec<AvailableUpdate> = self
-                                .updates
-                                .iter()
-                                .filter(|u| {
-                                    !u.is_ignored
-                                        && u.source == crate::core::models::AppSource::WinGet
-                                })
-                                .cloned()
-                                .collect();
-                            self.start_updates(all, ctx.clone());
-                            self.current_page = NavPage::Updates;
-                        }
-                        if act.navigate_to_updates {
-                            self.current_page = NavPage::Updates;
-                        }
-                    }
-                    NavPage::Applications => {
-                        let act = show_applications(
-                            ui,
-                            palette,
-                            i18n,
-                            &mut self.apps_view,
-                            &self.applications,
-                            &self.updates,
-                            self.is_scanning,
-                            self.uninstalling_app_id.as_deref(),
-                        );
-                        if act.trigger_scan {
-                            self.trigger_scan(ctx.clone());
-                        }
-                        if let Some(loc) = act.open_location
-                            && let Err(err) = open_in_file_explorer(std::path::Path::new(&loc))
-                        {
-                            self.show_toast(
-                                false,
-                                format!(
-                                    "{}: {err}",
-                                    i18n.tr(
-                                        "Não foi possível abrir a pasta",
-                                        "Failed to open folder",
-                                        "无法打开文件夹"
-                                    )
-                                ),
-                            );
-                        }
-                        if let Some((app_id, pkg_id, ignored)) = act.toggle_ignore {
-                            if let Err(err) =
-                                self.db.set_ignored(&app_id, pkg_id.as_deref(), ignored)
-                            {
-                                self.show_toast(false, err.to_string());
-                            } else {
-                                self.reload_from_db();
-                            }
-                        }
-                        if let Some(app) = act.uninstall_app {
-                            self.start_uninstall(app, ctx.clone());
-                        }
-                        if act.navigate_to_updates {
-                            self.current_page = NavPage::Updates;
-                        }
-                    }
-                    NavPage::Updates => {
-                        let act = show_updates(
-                            ui,
-                            palette,
-                            i18n,
-                            &mut self.updates_view,
-                            &self.updates,
-                            &self.progress_map,
-                            &self.winget_status,
-                            self.is_scanning,
-                        );
-                        if act.trigger_scan {
-                            self.trigger_scan(ctx.clone());
-                        }
-                        if !act.update_batch.is_empty() {
-                            self.start_updates(act.update_batch, ctx.clone());
-                        }
-                        if let Some(app_id) = act.cancel_update {
-                            self.coordinator.cancel_update(&app_id);
-                        }
-                        if act.cancel_all {
-                            self.coordinator.cancel_all();
-                        }
-                        if let Some((app_id, pkg_id, ignored)) = act.toggle_ignore {
-                            if let Err(err) =
-                                self.db.set_ignored(&app_id, pkg_id.as_deref(), ignored)
-                            {
-                                self.show_toast(false, err.to_string());
-                            } else {
-                                self.reload_from_db();
-                            }
-                        }
-                    }
-                    NavPage::History => {
-                        show_history(
-                            ui,
-                            palette,
-                            i18n,
-                            &mut self.history_view,
-                            &self.update_history,
-                            &self.scan_history,
-                        );
-                    }
-                    NavPage::Settings => {
-                        let act = show_settings(
-                            ui,
-                            palette,
-                            i18n,
-                            &mut self.settings_draft,
-                            &self.settings,
-                            &mut self.settings_view,
-                            self.self_update_state.is_busy(),
-                        );
-                        if let Some(new_settings) = act.save_settings {
-                            self.apply_and_persist_settings(new_settings, &ctx);
-                        }
-                        if act.check_self_update {
-                            self.trigger_self_update_check(ctx.clone(), false);
-                        }
-                        if act.test_notification {
-                            send_test_notification(&self.settings);
-                            self.settings_view.feedback_banner = Some((
-                                true,
-                                i18n.tr(
-                                    "Notificação de teste enviada para o Windows.",
-                                    "Test notification dispatched to Windows.",
-                                    "测试通知已发送至 Windows。",
-                                )
-                                .to_string(),
-                            ));
-                        }
-                        if act.open_logs_folder {
-                            let dir = logs_dir(&self.settings.storage_dir);
-                            let _ = std::fs::create_dir_all(&dir);
-                            if let Err(err) = open_in_file_explorer(&dir) {
-                                self.settings_view.feedback_banner = Some((
-                                    false,
-                                    format!(
-                                        "{}: {err}",
-                                        i18n.tr(
-                                            "Não foi possível abrir a pasta de logs",
-                                            "Failed to open logs folder",
-                                            "无法打开日志文件夹"
-                                        )
-                                    ),
-                                ));
-                            }
-                        }
-                        if let Some(new_dir) = act.change_storage_dir {
-                            self.relocate_storage_dir(new_dir, &ctx);
-                        }
-                    }
-                    NavPage::About => {
-                        let su_act = show_about(
-                            ui,
-                            palette,
-                            i18n,
-                            self.brand_logo.as_ref(),
-                            &self.winget_status,
-                            &self.settings.storage_dir,
-                            &self.gpu_renderer_info,
-                            self.settings.self_update_channel,
-                            &self.settings.self_update_repo,
-                            &self.self_update_state,
-                        );
-                        self.handle_self_update_actions(su_act, &ctx);
-                    }
-                }
+                    });
             });
 
-        // Centered UpdateHub Self-Update Popup Modal ("telinha") with UPDATE LOG and channel badge
-        if self.self_update_modal_open && self.self_update_state.available_release().is_some() {
+        // Centered UpdateHub Self-Update Popup Modal with smooth entrance & dismissal animation
+        if self.motion.self_update_modal.is_mounted()
+            && self.self_update_state.available_release().is_some()
+        {
+            let modal_presence = self.motion.self_update_modal;
             let modal_act = show_self_update_modal(
                 &ctx,
                 palette,
                 i18n,
+                &modal_presence,
                 self.brand_logo.as_ref(),
                 self.settings.self_update_channel,
                 &self.settings.self_update_repo,
@@ -1192,5 +1318,7 @@ impl eframe::App for UpdateHubApp {
             );
             self.handle_self_update_actions(modal_act, &ctx);
         }
+
+        self.motion.end_frame(&ctx, any_active_op);
     }
 }

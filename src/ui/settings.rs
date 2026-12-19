@@ -5,13 +5,13 @@ use crate::core::models::{AppSettings, CustomSourceConfig, ThemeMode};
 use crate::self_update::{SelfUpdateChannel, validate_github_repo_localized};
 use crate::ui::components::cards::{alert_banner, card_frame, page_header};
 use crate::ui::components::controls::{
-    danger_button, primary_button, secondary_button, toggle_switch,
+    animated_tab_pill, danger_button, primary_button, secondary_button, toggle_switch,
 };
 use crate::ui::icons::Icon;
 use crate::ui::theme::Palette;
 use crate::utils::i18n::{I18n, Language};
 use crate::utils::security::validate_https_url;
-use egui::{ComboBox, CornerRadius, RichText, ScrollArea, Stroke, TextEdit, Ui};
+use egui::{ComboBox, RichText, ScrollArea, TextEdit, Ui};
 use std::path::PathBuf;
 
 /// Local editable form state for the Settings screen.
@@ -565,27 +565,5 @@ fn setting_row(
 }
 
 fn segment_button(ui: &mut Ui, palette: Palette, label: &str, active: bool) -> bool {
-    let fill = if active {
-        palette.accent
-    } else {
-        palette.bg_elevated
-    };
-    let fg = if active {
-        palette.accent_text
-    } else {
-        palette.text_secondary
-    };
-    let stroke = if active {
-        Stroke::NONE
-    } else {
-        Stroke::new(1.0, palette.border)
-    };
-    ui.add(
-        egui::Button::new(RichText::new(label).size(12.5).strong().color(fg))
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(CornerRadius::same(7))
-            .min_size(egui::vec2(0.0, 28.0)),
-    )
-    .clicked()
+    animated_tab_pill(ui, palette, label, active, 28.0)
 }

@@ -3,11 +3,14 @@
 
 use crate::core::models::{AppCategory, Application, AvailableUpdate};
 use crate::ui::components::badges::{pill_badge, version_pill};
-use crate::ui::components::cards::{card_frame, empty_state_card, list_item_frame, page_header};
+use crate::ui::components::cards::{
+    card_frame, empty_state_card, interactive_list_card, page_header,
+};
 use crate::ui::components::controls::{
     danger_button, fluent_spinner, icon_action_button, primary_button, secondary_button,
 };
 use crate::ui::icons::{Icon, paint_icon};
+use crate::ui::motion::{PresenceController, scale_around};
 use crate::ui::theme::Palette;
 use crate::utils::i18n::I18n;
 use egui::{ComboBox, RichText, ScrollArea, TextEdit, Ui, vec2};
@@ -30,6 +33,8 @@ pub struct ApplicationsViewState {
     pub sort_order: AppSortOrder,
     pub show_ignored: bool,
     pub confirm_uninstall: Option<Application>,
+    /// Retains the last dialog target during the smooth exit animation.
+    pub exiting_uninstall_target: Option<Application>,
 }
 
 /// Actions emitted from the Applications page.
@@ -47,6 +52,7 @@ pub fn show_applications(
     ui: &mut Ui,
     palette: Palette,
     i18n: I18n,
+    uninstall_modal_presence: &PresenceController,
     state: &mut ApplicationsViewState,
     applications: &[Application],
     updates: &[AvailableUpdate],
@@ -225,8 +231,7 @@ pub fn show_applications(
                     let has_update = updatable_ids.contains(app.id.as_str());
                     let is_uninstalling = uninstalling_app_id == Some(app.id.as_str());
 
-                    list_item_frame(palette).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+                    interactive_list_card(ui, palette, ("app_row", &app.id), |ui| {
                         egui::Sides::new().shrink_left().spacing(12.0).show(
                             ui,
                             |ui| {
@@ -397,47 +402,107 @@ pub fn show_applications(
             });
     }
 
-    // Confirmation modal before invoking an official uninstaller
-    if let Some(target_app) = state.confirm_uninstall.clone() {
-        let mut close_dialog = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
-        egui::Window::new(i18n.uninstall_confirm_title())
-            .id(egui::Id::unique("confirm_uninstall_dialog"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .default_width(430.0)
-            .max_width(430.0)
-            .show(ui.ctx(), |ui| {
-                ui.add_space(6.0);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&target_app.name)
-                            .size(16.0)
-                            .strong()
-                            .color(palette.text_primary),
-                    )
-                    .wrap(),
-                );
-                ui.add_space(6.0);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(i18n.uninstall_confirm_body())
-                            .size(13.0)
-                            .color(palette.text_secondary),
-                    )
-                    .wrap(),
-                );
-                ui.add_space(16.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if danger_button(ui, palette, i18n.uninstall(), true).clicked() {
-                        actions.uninstall_app = Some(target_app.clone());
-                        close_dialog = true;
-                    }
-                    if secondary_button(ui, palette, i18n.cancel(), true).clicked() {
-                        close_dialog = true;
-                    }
-                });
+    // Smoothly animated confirmation modal (fade + subtle scale + dimmed backdrop)
+    if let Some(active_target) = state.confirm_uninstall.clone() {
+        state.exiting_uninstall_target = Some(active_target);
+    } else if !uninstall_modal_presence.is_mounted() {
+        state.exiting_uninstall_target = None;
+    }
+
+    if uninstall_modal_presence.is_mounted()
+        && let Some(target_app) = state.exiting_uninstall_target.clone()
+    {
+        let ctx = ui.ctx();
+        let opacity = uninstall_modal_presence.opacity();
+        let is_open = state.confirm_uninstall.is_some();
+        let mut close_dialog = is_open && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+
+        let screen_rect = ctx.content_rect();
+        egui::Area::new(egui::Id::unique("confirm_uninstall_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen_rect.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen_rect.size(), egui::Sense::click());
+                let base_alpha = if palette.is_dark { 145.0 } else { 90.0 };
+                let dim = egui::Color32::from_black_alpha((base_alpha * opacity).round() as u8);
+                ui.painter()
+                    .rect_filled(rect, egui::CornerRadius::ZERO, dim);
+                if is_open && resp.clicked() {
+                    close_dialog = true;
+                }
             });
+
+        let area_resp = egui::Area::new(egui::Id::unique("confirm_uninstall_dialog"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.multiply_opacity(opacity);
+                let shadow = egui::Shadow {
+                    offset: [0, 10],
+                    blur: 28,
+                    spread: 2,
+                    color: egui::Color32::from_black_alpha(
+                        ((if palette.is_dark { 140.0 } else { 50.0 }) * opacity).round() as u8,
+                    ),
+                };
+                egui::Frame::new()
+                    .fill(palette.bg_card)
+                    .stroke(egui::Stroke::new(1.0, palette.error.gamma_multiply(0.45)))
+                    .corner_radius(egui::CornerRadius::same(14))
+                    .inner_margin(egui::Margin::same(22))
+                    .shadow(shadow)
+                    .show(ui, |ui| {
+                        ui.set_width(420.0);
+                        ui.horizontal(|ui| {
+                            let (r, _) =
+                                ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
+                            paint_icon(ui.painter(), r, Icon::AlertTriangle, palette.error);
+                            ui.label(
+                                RichText::new(i18n.uninstall_confirm_title())
+                                    .size(16.5)
+                                    .strong()
+                                    .color(palette.text_primary),
+                            );
+                        });
+                        ui.add_space(10.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&target_app.name)
+                                    .size(15.0)
+                                    .strong()
+                                    .color(palette.text_primary),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(i18n.uninstall_confirm_body())
+                                    .size(13.0)
+                                    .color(palette.text_secondary),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(18.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if danger_button(ui, palette, i18n.uninstall(), is_open).clicked() {
+                                actions.uninstall_app = Some(target_app.clone());
+                                close_dialog = true;
+                            }
+                            if secondary_button(ui, palette, i18n.cancel(), is_open).clicked() {
+                                close_dialog = true;
+                            }
+                        });
+                    });
+            });
+
+        let modal_tf = scale_around(
+            area_resp.response.rect.center(),
+            uninstall_modal_presence.scale(0.94),
+            vec2(0.0, uninstall_modal_presence.y_offset(12.0)),
+        );
+        ctx.transform_layer_shapes_after_rounding(area_resp.response.layer_id, modal_tf);
+
         if close_dialog {
             state.confirm_uninstall = None;
         }

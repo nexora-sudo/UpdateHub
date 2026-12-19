@@ -5,7 +5,7 @@ use crate::core::models::{
 };
 use crate::ui::components::badges::{pill_badge, update_status_badge, version_transition};
 use crate::ui::components::cards::{
-    alert_banner, card_frame, empty_state_card, kpi_card, list_item_frame, page_header,
+    alert_banner, card_frame, empty_state_card, interactive_list_card, kpi_card, page_header,
 };
 use crate::ui::components::controls::{
     fluent_progress_bar, fluent_spinner, primary_button, secondary_button,
@@ -253,8 +253,7 @@ pub fn show_dashboard(
                     let progress = progress_map.get(&upd.app_id);
                     let status = progress.map(|p| p.status).unwrap_or(UpdateStatus::Idle);
 
-                    list_item_frame(palette).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+                    interactive_list_card(ui, palette, ("dash_upd", &upd.app_id), |ui| {
                         egui::Sides::new().shrink_left().spacing(12.0).show(
                             ui,
                             |ui| {

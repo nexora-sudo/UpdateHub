@@ -306,8 +306,8 @@ async fn live_windows_read_only_scan_populates_sqlite() {
 }
 
 #[test]
-fn self_updater_uses_1_1_0_experimental_and_github_repo() {
-    assert_eq!(updatehub::APP_VERSION, "1.1.0");
+fn self_updater_uses_1_2_0_experimental_and_github_repo() {
+    assert_eq!(updatehub::APP_VERSION, "1.2.0-experimental");
     assert_eq!(
         updatehub::self_update::DEFAULT_SELF_UPDATE_REPO,
         "nexora-sudo/UpdateHub"
@@ -320,8 +320,8 @@ fn self_updater_uses_1_1_0_experimental_and_github_repo() {
     let i18n = I18n::new(Language::PtBr);
     let releases = vec![
         GitHubReleaseDto {
-            tag_name: "v1.1.1-beta.1".to_string(),
-            name: Some("UpdateHub 1.1.1 Experimental".to_string()),
+            tag_name: "v1.2.1-beta.1".to_string(),
+            name: Some("UpdateHub 1.2.1 Experimental".to_string()),
             body: Some(
                 "## Novidades\n- Melhorias implementadas.\n- Correções realizadas.\n- Novos recursos adicionados.\n- Otimizações de desempenho."
                     .to_string(),
@@ -329,34 +329,34 @@ fn self_updater_uses_1_1_0_experimental_and_github_repo() {
             draft: false,
             prerelease: true,
             published_at: Some("2026-12-17T01:00:00Z".to_string()),
-            html_url: "https://github.com/nexora-sudo/UpdateHub/releases/tag/v1.1.1-beta.1"
+            html_url: "https://github.com/nexora-sudo/UpdateHub/releases/tag/v1.2.1-beta.1"
                 .to_string(),
             assets: vec![
                 GitHubAssetDto {
-                    name: "UpdateHub-v1.1.1-beta.1-windows-x64.zip".to_string(),
-                    browser_download_url: "https://github.com/nexora-sudo/UpdateHub/releases/download/v1.1.1-beta.1/UpdateHub-v1.1.1-beta.1-windows-x64.zip".to_string(),
+                    name: "UpdateHub-v1.2.1-beta.1-windows-x64.zip".to_string(),
+                    browser_download_url: "https://github.com/nexora-sudo/UpdateHub/releases/download/v1.2.1-beta.1/UpdateHub-v1.2.1-beta.1-windows-x64.zip".to_string(),
                     size: 15_400_000,
                 },
                 GitHubAssetDto {
                     name: "SHA256SUMS.txt".to_string(),
-                    browser_download_url: "https://github.com/nexora-sudo/UpdateHub/releases/download/v1.1.1-beta.1/SHA256SUMS.txt".to_string(),
+                    browser_download_url: "https://github.com/nexora-sudo/UpdateHub/releases/download/v1.2.1-beta.1/SHA256SUMS.txt".to_string(),
                     size: 120,
                 },
             ],
         },
         GitHubReleaseDto {
-            tag_name: "v1.1.0".to_string(),
-            name: Some("UpdateHub 1.1.0 Experimental".to_string()),
+            tag_name: "v1.2.0-experimental".to_string(),
+            name: Some("UpdateHub 1.2.0 Experimental".to_string()),
             body: Some("- Experimental release".to_string()),
             draft: false,
             prerelease: false,
             published_at: None,
-            html_url: "https://github.com/nexora-sudo/UpdateHub/releases/tag/v1.1.0".to_string(),
+            html_url: "https://github.com/nexora-sudo/UpdateHub/releases/tag/v1.2.0-experimental".to_string(),
             assets: vec![],
         },
     ];
 
-    // Stable channel stays UpToDate on 1.1.0 when only a pre-release exists
+    // Stable channel stays UpToDate on 1.2.0-experimental when only a pre-release exists
     let stable_check = select_best_release(
         &releases,
         updatehub::APP_VERSION,
@@ -372,8 +372,8 @@ fn self_updater_uses_1_1_0_experimental_and_github_repo() {
         SelfUpdateChannel::Experimental,
         i18n,
     )
-    .expect("Experimental channel must detect 1.1.1 pre-release");
-    assert_eq!(exp_release.version, "1.1.1-beta.1");
+    .expect("Experimental channel must detect 1.2.1 pre-release");
+    assert_eq!(exp_release.version, "1.2.1-beta.1");
     assert!(exp_release.is_prerelease);
     assert_eq!(
         exp_release.changelog,
@@ -392,7 +392,7 @@ fn self_updater_uses_1_1_0_experimental_and_github_repo() {
     };
     assert_eq!(
         state.available_release().map(|r| r.version.as_str()),
-        Some("1.1.1-beta.1")
+        Some("1.2.1-beta.1")
     );
 
     let db = Database::open_in_memory().expect("in-memory db");
@@ -446,4 +446,75 @@ fn self_updater_uses_1_1_0_experimental_and_github_repo() {
             .expect("verify integrity");
     assert_eq!(verified, hash);
     assert!(staged_exe.is_file());
+}
+
+#[test]
+fn motion_engine_handles_page_transitions_modals_reduced_motion_and_gpu_uniforms() {
+    use updatehub::ui::components::sidebar::NavPage;
+    use updatehub::ui::motion::{AnimationManager, BackdropUniforms};
+    use updatehub::ui::theme::Palette;
+
+    // 1. Standard motion: page transitions, modals, toasts animate smoothly and settle cleanly
+    let mut mgr = AnimationManager::new(true, false);
+    let ctx = egui::Context::default();
+
+    // Trigger page transition Overview -> Updates, open modal, show toast
+    let toast = (true, "Saved".to_string());
+    mgr.begin_frame(
+        &ctx,
+        NavPage::Updates,
+        true,
+        false,
+        true,
+        false,
+        Some(&toast),
+        true,
+    );
+    assert!(mgr.page.is_active());
+    assert!(mgr.page.slide_x() > 0.0);
+    assert!(mgr.self_update_modal.is_mounted());
+    assert!(mgr.toast_presence.is_mounted());
+    assert!(mgr.has_active_animations());
+
+    // Step enough frames for transitions & ambient settle window (~3s simulated) to reach idle
+    for _ in 0..240 {
+        mgr.dt = 1.0 / 60.0;
+        mgr.page.update(NavPage::Updates, mgr.dt, false);
+        mgr.self_update_modal.update(true, mgr.dt, false);
+        mgr.toast_presence.update(false, mgr.dt, false);
+        mgr.update_banner_presence.update(true, mgr.dt, false);
+    }
+    assert!(!mgr.page.is_active());
+    assert!((mgr.page.opacity() - 1.0).abs() < 1e-4);
+    assert!((mgr.page.slide_x() - 0.0).abs() < 1e-4);
+    assert!((mgr.self_update_modal.opacity() - 1.0).abs() < 1e-4);
+    assert!(!mgr.toast_presence.is_mounted());
+
+    // 2. Reduced motion mode snaps instantaneously without active continuous animations
+    let mut reduced_mgr = AnimationManager::new(false, true);
+    reduced_mgr.begin_frame(
+        &ctx,
+        NavPage::Settings,
+        true,
+        false,
+        true,
+        false,
+        None,
+        false,
+    );
+    assert!(!reduced_mgr.page.is_active());
+    assert!((reduced_mgr.page.opacity() - 1.0).abs() < 1e-4);
+    assert!((reduced_mgr.self_update_modal.opacity() - 1.0).abs() < 1e-4);
+    assert!(!reduced_mgr.has_active_animations());
+
+    // 3. WGSL GPU backdrop uniform encoding works for both Dark & Light themes and sRGB/linear
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 720.0));
+    let dark_u =
+        BackdropUniforms::from_palette(Palette::DARK, 2.0, 1.0, 0.5, 0.2, [0.5, 0.5], rect, false);
+    let light_u =
+        BackdropUniforms::from_palette(Palette::LIGHT, 2.0, 0.0, 0.0, 0.0, [0.2, 0.8], rect, true);
+    assert_eq!(dark_u.to_wgsl_bytes(false).len(), 80);
+    assert_eq!(light_u.to_wgsl_bytes(true).len(), 80);
+    assert_eq!(light_u.particle_intensity, 0.0);
+    assert!(dark_u.particle_intensity > 0.5);
 }

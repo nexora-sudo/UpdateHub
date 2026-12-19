@@ -1,8 +1,12 @@
-//! Fixed Fluent Design sidebar with instant page navigation, live updates badge,
-//! real UpdateHub brand icon, and anchored UpdateHub version & theme footer.
+//! Fixed Fluent Design sidebar with spring-gliding active indicator pill, smooth hover/press
+//! navigation items, animated status pulse dot, live badges, and quick theme switcher.
 
 use crate::self_update::SelfUpdateChannel;
 use crate::ui::icons::{Icon, paint_icon};
+use crate::ui::motion::{
+    AnimationManager, animate_badge_pop, animate_hover, animate_press, animate_scalar,
+    current_motion_frame, lerp, lerp_color,
+};
 use crate::ui::theme::Palette;
 use crate::utils::i18n::I18n;
 use egui::{
@@ -59,12 +63,13 @@ pub struct SidebarOutput {
     pub toggle_theme: bool,
 }
 
-/// Renders the fixed left navigation sidebar.
+/// Renders the fixed left navigation sidebar with fluid spring-driven active indicator.
 #[allow(clippy::too_many_arguments)]
 pub fn show_sidebar(
     ui: &mut Ui,
     palette: Palette,
     i18n: I18n,
+    motion: &mut AnimationManager,
     brand_logo: Option<&TextureHandle>,
     current_page: &mut NavPage,
     pending_updates_count: usize,
@@ -77,11 +82,33 @@ pub fn show_sidebar(
     // Brand Header
     ui.add_space(4.0);
     ui.horizontal(|ui| {
+        let (logo_rect, logo_resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+        let logo_hover = animate_hover(ui.ctx(), logo_resp.id, logo_resp.hovered());
+        let logo_draw_rect = egui::Rect::from_center_size(
+            logo_rect.center(),
+            logo_rect.size() * (1.0 + logo_hover * 0.06),
+        );
+        if logo_hover > 0.04 {
+            ui.painter().circle_filled(
+                logo_rect.center(),
+                20.0,
+                palette.accent.gamma_multiply(0.14 * logo_hover),
+            );
+        }
         if let Some(tex) = brand_logo {
-            ui.add(egui::Image::new(tex).fit_to_exact_size(vec2(36.0, 36.0)));
+            ui.painter().image(
+                tex.id(),
+                logo_draw_rect,
+                egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
         } else {
-            let (logo_rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
-            paint_icon(ui.painter(), logo_rect, Icon::BrandLogo, palette.accent);
+            paint_icon(
+                ui.painter(),
+                logo_draw_rect,
+                Icon::BrandLogo,
+                palette.accent,
+            );
         }
         ui.add_space(4.0);
         ui.vertical(|ui| {
@@ -120,7 +147,8 @@ pub fn show_sidebar(
 
     ui.add_space(18.0);
 
-    // Navigation Items
+    // Navigation Items — track active row rect so the Fluent left indicator glides smoothly between items
+    let mut active_item_rect: Option<egui::Rect> = None;
     for page in NavPage::ALL {
         let active = *current_page == page;
         let badge = if page == NavPage::Updates && pending_updates_count > 0 {
@@ -142,10 +170,34 @@ pub fn show_sidebar(
         } else {
             None
         };
-        if sidebar_nav_item(ui, palette, page.icon(), page.label(i18n), active, badge) {
+        let (clicked, item_rect) =
+            sidebar_nav_item(ui, palette, page.icon(), page.label(i18n), active, badge);
+        if clicked {
             *current_page = page;
+            motion.pulse_ambient();
+            active_item_rect = Some(item_rect);
+        } else if active {
+            active_item_rect = Some(item_rect);
         }
         ui.add_space(3.0);
+    }
+
+    // Fluidly gliding Windows 11 active left accent indicator pill with subtle glow
+    if let Some(target_rect) = active_item_rect {
+        let smooth_y = motion.update_sidebar_indicator(target_rect.center().y);
+        let velocity_stretch = (motion.sidebar_indicator_y.velocity.abs() * 0.008).min(8.0);
+        let pill_h = 18.0 + velocity_stretch;
+        let pill_rect = egui::Rect::from_center_size(
+            pos2(target_rect.left() + 3.0, smooth_y),
+            vec2(3.2, pill_h),
+        );
+        ui.painter().rect_filled(
+            pill_rect.expand(2.5),
+            CornerRadius::same(4),
+            palette.accent.gamma_multiply(0.24),
+        );
+        ui.painter()
+            .rect_filled(pill_rect, CornerRadius::same(2), palette.accent);
     }
 
     // Bottom-anchored compact UpdateHub Version & Quick Theme Toggle Card
@@ -166,7 +218,23 @@ pub fn show_sidebar(
                 } else {
                     palette.success
                 };
-                let (dot_rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                let (dot_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+
+                // Concentric breathing ripple when actively scanning
+                if is_scanning {
+                    let frame = current_motion_frame(ui.ctx());
+                    if !frame.reduced_motion {
+                        let phase = (ui.input(|i| i.time) as f32 * 1.4) % 1.0;
+                        let ripple_r = lerp(4.0, 8.5, phase);
+                        let ripple_alpha = (1.0 - phase) * 0.45;
+                        ui.painter().circle_stroke(
+                            dot_rect.center(),
+                            ripple_r,
+                            Stroke::new(1.4, dot_color.gamma_multiply(ripple_alpha)),
+                        );
+                        ui.ctx().request_repaint();
+                    }
+                }
                 ui.painter()
                     .circle_filled(dot_rect.center(), 4.2, dot_color);
 
@@ -194,16 +262,31 @@ pub fn show_sidebar(
             ui.add_space(8.0);
             let (theme_rect, theme_resp) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
-            let hover_bg = if theme_resp.hovered() {
-                palette.bg_card_hover
+            let theme_hover = animate_hover(ui.ctx(), theme_resp.id, theme_resp.hovered());
+            let theme_press = animate_press(
+                ui.ctx(),
+                theme_resp.id,
+                theme_resp.is_pointer_button_down_on(),
+            );
+            let draw_rect = if theme_press > 0.01 {
+                egui::Rect::from_center_size(
+                    theme_rect.center(),
+                    theme_rect.size() * (1.0 - theme_press * 0.025),
+                )
             } else {
-                palette.bg_elevated
+                theme_rect
             };
+            let hover_bg = lerp_color(palette.bg_elevated, palette.bg_card_hover, theme_hover);
+            let hover_border = lerp_color(
+                palette.border,
+                palette.accent.gamma_multiply(0.55),
+                theme_hover,
+            );
             ui.painter().rect(
-                theme_rect,
+                draw_rect,
                 CornerRadius::same(7),
                 hover_bg,
-                Stroke::new(1.0, palette.border),
+                Stroke::new(1.0, hover_border),
                 StrokeKind::Inside,
             );
 
@@ -217,21 +300,27 @@ pub fn show_sidebar(
             } else {
                 i18n.theme_dark()
             };
+            let icon_size = 14.0 * (1.0 + theme_hover * 0.12);
             let icon_rect = egui::Rect::from_center_size(
-                pos2(theme_rect.left() + 18.0, theme_rect.center().y),
-                vec2(14.0, 14.0),
+                pos2(draw_rect.left() + 18.0, draw_rect.center().y),
+                vec2(icon_size, icon_size),
             );
-            paint_icon(ui.painter(), icon_rect, icon, palette.text_secondary);
+            let icon_tint = lerp_color(palette.text_secondary, palette.accent, theme_hover * 0.75);
+            paint_icon(ui.painter(), icon_rect, icon, icon_tint);
             ui.painter().text(
-                pos2(theme_rect.left() + 34.0, theme_rect.center().y),
+                pos2(draw_rect.left() + 34.0, draw_rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 label,
                 egui::FontId::proportional(12.0),
                 palette.text_primary,
             );
 
+            if theme_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
             if theme_resp.clicked() {
                 toggle_theme = true;
+                motion.pulse_ambient();
             }
         });
 
@@ -245,65 +334,75 @@ fn sidebar_nav_item(
     label: &str,
     active: bool,
     badge: Option<(String, Color32)>,
-) -> bool {
+) -> (bool, egui::Rect) {
     let desired = vec2(ui.available_width(), 38.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
-    let anim = ui
-        .ctx()
-        .animate_bool_responsive(response.id.with("sel"), active);
 
-    let fill = if active {
-        palette.bg_card
-    } else if response.hovered() {
-        palette.bg_card.gamma_multiply(0.65)
-    } else {
-        Color32::TRANSPARENT
-    };
+    let ctx = ui.ctx();
+    let sel_t = animate_scalar(
+        ctx,
+        response.id,
+        0x51DE_0001,
+        if active { 1.0 } else { 0.0 },
+    )
+    .clamp(0.0, 1.0);
+    let hover_t = animate_hover(ctx, response.id, response.hovered());
+    let press_t = animate_press(ctx, response.id, response.is_pointer_button_down_on());
 
-    let stroke = if active {
-        Stroke::new(1.0, palette.border)
+    let hover_fill = lerp_color(
+        Color32::TRANSPARENT,
+        palette.bg_card.gamma_multiply(0.75),
+        hover_t,
+    );
+    let fill = lerp_color(hover_fill, palette.bg_card, sel_t);
+    let border_col = lerp_color(
+        palette.border.gamma_multiply(0.35 * hover_t),
+        palette.border,
+        sel_t,
+    );
+
+    let draw_rect = if press_t > 0.01 {
+        egui::Rect::from_center_size(rect.center(), rect.size() * (1.0 - press_t * 0.018))
     } else {
-        Stroke::NONE
+        rect
     };
 
     ui.painter().rect(
-        rect,
+        draw_rect,
         CornerRadius::same(9),
         fill,
-        stroke,
+        if border_col.a() > 0 {
+            Stroke::new(1.0, border_col)
+        } else {
+            Stroke::NONE
+        },
         StrokeKind::Inside,
     );
 
-    // Fluent Windows 11 active left accent indicator pill
-    if anim > 0.02 {
-        let pill_h = 18.0 * anim;
-        let pill_rect = egui::Rect::from_center_size(
-            pos2(rect.left() + 3.0, rect.center().y),
-            vec2(3.2, pill_h),
-        );
-        ui.painter()
-            .rect_filled(pill_rect, CornerRadius::same(2), palette.accent);
-    }
+    let icon_color = lerp_color(
+        lerp_color(palette.text_secondary, palette.text_primary, hover_t),
+        palette.accent,
+        sel_t,
+    );
+    let text_color = lerp_color(
+        palette.text_secondary,
+        palette.text_primary,
+        hover_t.max(sel_t),
+    );
 
-    let icon_color = if active {
-        palette.accent
-    } else if response.hovered() {
-        palette.text_primary
-    } else {
-        palette.text_secondary
-    };
-    let text_color = if active || response.hovered() {
-        palette.text_primary
-    } else {
-        palette.text_secondary
-    };
-
-    let icon_rect =
-        egui::Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(17.0, 17.0));
+    let icon_nudge_x = hover_t * 1.5;
+    let icon_scale = 1.0 + hover_t * 0.06 - press_t * 0.06;
+    let icon_rect = egui::Rect::from_center_size(
+        pos2(draw_rect.left() + 24.0 + icon_nudge_x, draw_rect.center().y),
+        vec2(17.0 * icon_scale, 17.0 * icon_scale),
+    );
     paint_icon(ui.painter(), icon_rect, icon, icon_color);
 
     ui.painter().text(
-        pos2(rect.left() + 44.0, rect.center().y),
+        pos2(
+            draw_rect.left() + 44.0 + icon_nudge_x * 0.5,
+            draw_rect.center().y,
+        ),
         egui::Align2::LEFT_CENTER,
         label,
         egui::FontId::proportional(13.5),
@@ -311,15 +410,21 @@ fn sidebar_nav_item(
     );
 
     if let Some((badge_text, badge_color)) = badge {
+        let pop = animate_badge_pop(ctx, response.id.with("badge"), &badge_text);
+        let badge_scale = lerp(0.86, 1.0, pop);
         let galley = ui.painter().layout_no_wrap(
-            badge_text.clone(),
+            badge_text,
             egui::FontId::proportional(10.5),
             Color32::WHITE,
         );
-        let badge_w = (galley.size().x + 12.0).max(22.0);
+        let badge_w = ((galley.size().x + 12.0).max(22.0)) * badge_scale;
+        let badge_h = 20.0 * badge_scale;
         let badge_rect = egui::Rect::from_center_size(
-            pos2(rect.right() - badge_w * 0.5 - 10.0, rect.center().y),
-            vec2(badge_w, 20.0),
+            pos2(
+                draw_rect.right() - badge_w * 0.5 - 10.0,
+                draw_rect.center().y,
+            ),
+            vec2(badge_w, badge_h),
         );
         ui.painter()
             .rect_filled(badge_rect, CornerRadius::same(10), badge_color);
@@ -333,5 +438,9 @@ fn sidebar_nav_item(
         );
     }
 
-    response.clicked()
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    (response.clicked(), rect)
 }

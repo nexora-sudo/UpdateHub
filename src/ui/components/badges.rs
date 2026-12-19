@@ -1,20 +1,50 @@
-//! Pill badges, version tags, and semantic status chips.
+//! Pill badges, version tags, and semantic status chips with subtle state-change transitions.
 
 use crate::core::models::{UpdateOutcome, UpdateStatus};
+use crate::ui::motion::{animate_badge_pop, current_motion_frame, lerp, scale_around};
 use crate::ui::theme::Palette;
 use crate::utils::i18n::I18n;
-use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui};
+use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui, Vec2};
 
-/// Renders a rounded pill badge with semantic foreground and subtle fill.
+/// Renders a rounded pill badge with semantic foreground, subtle fill,
+/// and a smooth micro-pop whenever its label changes.
 pub fn pill_badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
-    Frame::new()
-        .fill(bg)
-        .stroke(Stroke::new(1.0, fg.gamma_multiply(0.35)))
-        .corner_radius(CornerRadius::same(20))
-        .inner_margin(Margin::symmetric(9, 3))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.5).strong().color(fg));
+    let badge_id = ui.next_auto_id();
+    let pop = animate_badge_pop(ui.ctx(), badge_id, text);
+    let scale = lerp(0.90, 1.0, pop);
+
+    if (scale - 1.0).abs() > 0.002 {
+        let prev_rect = ui.ctx().data(|d| d.get_temp::<egui::Rect>(badge_id));
+        let tf = prev_rect
+            .map(|r| scale_around(r.center(), scale, Vec2::ZERO))
+            .unwrap_or(egui::emath::TSTransform::IDENTITY);
+        let mut rect_out = None;
+        ui.with_visual_transform(tf, |ui| {
+            let resp = Frame::new()
+                .fill(bg)
+                .stroke(Stroke::new(1.0, fg.gamma_multiply(0.35)))
+                .corner_radius(CornerRadius::same(20))
+                .inner_margin(Margin::symmetric(9, 3))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(text).size(11.5).strong().color(fg));
+                });
+            rect_out = Some(resp.response.rect);
         });
+        if let Some(r) = rect_out {
+            ui.ctx().data_mut(|d| d.insert_temp(badge_id, r));
+        }
+    } else {
+        let resp = Frame::new()
+            .fill(bg)
+            .stroke(Stroke::new(1.0, fg.gamma_multiply(0.35)))
+            .corner_radius(CornerRadius::same(20))
+            .inner_margin(Margin::symmetric(9, 3))
+            .show(ui, |ui| {
+                ui.label(RichText::new(text).size(11.5).strong().color(fg));
+            });
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(badge_id, resp.response.rect));
+    }
 }
 
 /// Renders a monospace version pill (`1.2.3`).
@@ -46,21 +76,46 @@ pub fn version_transition(ui: &mut Ui, palette: Palette, old_ver: &str, new_ver:
     });
 }
 
-/// Renders a status badge for a live [`UpdateStatus`].
+/// Renders a status badge for a live [`UpdateStatus`] with a calm breathing highlight while active.
 pub fn update_status_badge(ui: &mut Ui, palette: Palette, status: UpdateStatus, i18n: I18n) {
-    let (fg, bg) = match status {
-        UpdateStatus::Idle => (palette.accent, palette.accent_subtle),
-        UpdateStatus::Queued => (palette.text_secondary, palette.bg_elevated),
+    let (fg, bg, pulse_active) = match status {
+        UpdateStatus::Idle => (palette.accent, palette.accent_subtle, false),
+        UpdateStatus::Queued => (palette.text_secondary, palette.bg_elevated, false),
         UpdateStatus::Downloading | UpdateStatus::Installing | UpdateStatus::Verifying => {
-            (palette.accent, palette.accent_subtle)
+            (palette.accent, palette.accent_subtle, true)
         }
         UpdateStatus::Completed | UpdateStatus::AlreadyUpToDate => {
-            (palette.success, palette.success_subtle)
+            (palette.success, palette.success_subtle, false)
         }
-        UpdateStatus::Failed => (palette.error, palette.error_subtle),
-        UpdateStatus::Cancelled => (palette.warning, palette.warning_subtle),
+        UpdateStatus::Failed => (palette.error, palette.error_subtle, false),
+        UpdateStatus::Cancelled => (palette.warning, palette.warning_subtle, false),
     };
-    pill_badge(ui, status.label(i18n), fg, bg);
+
+    if pulse_active {
+        let motion = current_motion_frame(ui.ctx());
+        let pulse = if motion.reduced_motion {
+            0.5
+        } else {
+            ui.ctx().request_repaint();
+            0.5 + 0.5 * (ui.input(|i| i.time) as f32 * 3.2).sin()
+        };
+        let animated_stroke = fg.gamma_multiply(lerp(0.35, 0.85, pulse));
+        Frame::new()
+            .fill(bg)
+            .stroke(Stroke::new(1.0, animated_stroke))
+            .corner_radius(CornerRadius::same(20))
+            .inner_margin(Margin::symmetric(9, 3))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(status.label(i18n))
+                        .size(11.5)
+                        .strong()
+                        .color(fg),
+                );
+            });
+    } else {
+        pill_badge(ui, status.label(i18n), fg, bg);
+    }
 }
 
 /// Renders a status badge for a persisted [`UpdateOutcome`].

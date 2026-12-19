@@ -6,6 +6,7 @@ pub mod components;
 pub mod dashboard;
 pub mod history;
 pub mod icons;
+pub mod motion;
 pub mod self_update_card;
 pub mod settings;
 pub mod theme;
