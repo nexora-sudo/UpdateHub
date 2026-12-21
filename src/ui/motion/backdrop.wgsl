@@ -12,11 +12,11 @@ struct BackdropUniforms {
     params: vec4<f32>,
     // x: pointer_u (0..1), y: pointer_v (0..1), z: aspect_ratio (w/h), w: is_srgb (0 or 1)
     view: vec4<f32>,
-    // rgb: palette.bg_canvas (sRGB 0..1), w: reduced_motion (0 or 1)
+    // rgb: palette.bg_canvas (sRGB 0..1), w: orb_motion (0 = static, 1 = animated)
     canvas_color: vec4<f32>,
     // rgb: palette.accent (sRGB 0..1), w: particle_intensity (0..1)
     accent_color: vec4<f32>,
-    // rgb: secondary accent tint (sRGB 0..1), w: unused
+    // rgb: secondary accent tint (sRGB 0..1), w: pointer_light_intensity (0..1)
     secondary_color: vec4<f32>,
 };
 
@@ -70,11 +70,16 @@ fn particle_layer(uv: vec2<f32>, aspect: f32, grid_scale: f32, drift_speed: f32,
 
     let offset = (rnd - 0.5) * 0.56;
     let delta = local - offset;
-    let dist = length(delta);
-
     let radius = mix(0.022, 0.055, rnd.y);
+    let max_r = radius * 3.0;
+    let dist_sq = dot(delta, delta);
+    if dist_sq > max_r * max_r {
+        return 0.0;
+    }
+
+    let dist = sqrt(dist_sq);
     let glow = smoothstep(radius, 0.0, dist);
-    let soft_halo = smoothstep(radius * 3.0, 0.0, dist) * 0.22;
+    let soft_halo = smoothstep(max_r, 0.0, dist) * 0.22;
     let twinkle = 0.55 + 0.45 * sin(time * (0.9 + rnd.y * 1.4) + rnd.x * 24.0);
 
     return (glow * glow + soft_halo) * twinkle;
@@ -104,24 +109,30 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let pointer = u.view.xy;
     let aspect = max(u.view.z, 0.5);
     let is_srgb = u.view.w;
-    let reduced = u.canvas_color.w;
-    let particle_strength = u.accent_color.w;
+    let orb_motion = u.canvas_color.w;
+    let particle_strength = clamp(u.accent_color.w, 0.0, 1.0);
+    let pointer_strength = clamp(u.secondary_color.w, 0.0, 1.0);
 
     let uv = in.uv;
+    let aspect_scale = vec2<f32>(aspect, 1.0);
     let base = u.canvas_color.rgb;
     let accent = u.accent_color.rgb;
     let secondary = u.secondary_color.rgb;
 
-    // 1. Subtle animated multi-stop Fluent atmospheric gradient
-    let phase = select(time * 0.22, 0.0, reduced > 0.5);
-    let orb1_center = vec2<f32>(0.84 + 0.045 * sin(phase), 0.14 + 0.035 * cos(phase * 0.8));
-    let orb2_center = vec2<f32>(0.16 + 0.04 * cos(phase * 0.7), 0.86 + 0.03 * sin(phase * 0.9));
+    // 1. Subtle animated multi-stop Fluent atmospheric gradient (avoids sqrt via squared distance)
+    var orb1_center = vec2<f32>(0.84, 0.14);
+    var orb2_center = vec2<f32>(0.16, 0.86);
+    if orb_motion > 0.5 {
+        let phase = time * 0.22;
+        orb1_center += vec2<f32>(0.045 * sin(phase), 0.035 * cos(phase * 0.8));
+        orb2_center += vec2<f32>(0.04 * cos(phase * 0.7), 0.03 * sin(phase * 0.9));
+    }
 
-    let d_orb1 = length((uv - orb1_center) * vec2<f32>(aspect, 1.0));
-    let d_orb2 = length((uv - orb2_center) * vec2<f32>(aspect, 1.0));
+    let v_orb1 = (uv - orb1_center) * aspect_scale;
+    let v_orb2 = (uv - orb2_center) * aspect_scale;
 
-    let orb1 = exp(-d_orb1 * d_orb1 * 2.1);
-    let orb2 = exp(-d_orb2 * d_orb2 * 2.6);
+    let orb1 = exp(-dot(v_orb1, v_orb1) * 2.1);
+    let orb2 = exp(-dot(v_orb2, v_orb2) * 2.6);
 
     // Subtle elevation gradient from top-center to bottom-edge
     let vertical_sheen = (1.0 - uv.y) * 0.022 * mix(0.6, 1.0, darkness);
@@ -134,11 +145,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     color = mix(color, accent, clamp(orb1 * orb1_weight, 0.0, 0.18));
     color = mix(color, secondary, clamp(orb2 * orb2_weight, 0.0, 0.12));
 
-    // 2. Soft Fluent pointer-following ambient lighting halo
-    let d_ptr = length((uv - pointer) * vec2<f32>(aspect, 1.0));
-    let ptr_glow = exp(-d_ptr * d_ptr * 5.2);
-    let ptr_weight = mix(0.028, 0.055, darkness) * (1.0 - reduced * 0.8);
-    color = mix(color, accent, clamp(ptr_glow * ptr_weight, 0.0, 0.09));
+    // 2. Soft Fluent pointer-following ambient lighting halo (skipped cleanly when disabled)
+    if pointer_strength > 0.005 {
+        let v_ptr = (uv - pointer) * aspect_scale;
+        let ptr_glow = exp(-dot(v_ptr, v_ptr) * 5.2);
+        let ptr_weight = mix(0.028, 0.055, darkness) * pointer_strength;
+        color = mix(color, accent, clamp(ptr_glow * ptr_weight, 0.0, 0.09));
+    }
 
     // 3. Calm scan / update top-horizon breathing wave when actively checking or installing
     if scan_energy > 0.005 {
@@ -150,8 +163,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         color = mix(color, accent, clamp(horizon * scan_energy * breath * 0.16, 0.0, 0.2));
     }
 
-    // 4. Analytical 2-layer GPU background particle field (subtle, calm, zero CPU overhead)
-    if particle_strength > 0.01 && reduced < 0.5 {
+    // 4. Analytical 2-layer GPU background particle field (skipped cleanly when disabled)
+    if particle_strength > 0.01 {
         let p_far = particle_layer(uv, aspect, 7.5, 0.038, time);
         let p_near = particle_layer(uv + vec2<f32>(0.37, 0.19), aspect, 4.8, 0.062, time);
         let particles = (p_far * 0.55 + p_near * 0.75) * particle_strength;

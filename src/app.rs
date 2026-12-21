@@ -23,22 +23,26 @@ use crate::ui::components::controls::secondary_button;
 use crate::ui::components::sidebar::{NavPage, show_sidebar};
 use crate::ui::dashboard::show_dashboard;
 use crate::ui::history::{HistoryViewState, show_history};
-use crate::ui::icons::{Icon, load_brand_logo_texture, paint_icon};
+use crate::ui::icons::{
+    Icon, load_brand_logo_texture, load_brand_logo_texture_from_icon, paint_icon,
+};
 use crate::ui::motion::{
     AnimationManager, BackdropUniforms, detect_reduced_motion, init_gpu_backdrop,
     paint_gpu_backdrop,
 };
 use crate::ui::self_update_card::{SelfUpdateCardActions, show_self_update_modal};
 use crate::ui::settings::{SettingsViewState, show_settings};
-use crate::ui::theme::{Palette, apply_theme, configure_fonts};
+use crate::ui::theme::{
+    Palette, apply_cjk_font, apply_theme, configure_fonts, load_cjk_font_bytes,
+};
 use crate::ui::updates::{UpdatesViewState, show_updates};
-use crate::utils::i18n::I18n;
+use crate::utils::i18n::{I18n, Language};
 use crate::utils::paths::{
     database_path, logs_dir, open_in_file_explorer, save_storage_dir_pointer,
 };
 use chrono::{DateTime, Utc};
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, TextureHandle, ViewportCommand, vec2};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -53,6 +57,8 @@ enum AppEvent {
     Updater(UpdaterEvent),
     SelfUpdate(SelfUpdateEvent),
     ScheduledScanDue,
+    CjkFontLoaded(Option<(Vec<u8>, u32)>),
+    InstallLocationsChecked(u64, HashSet<String>),
 }
 
 /// Root UpdateHub desktop application.
@@ -71,6 +77,17 @@ pub struct UpdateHubApp {
     scan_history: Vec<ScanHistoryEntry>,
     last_scan_at: Option<DateTime<Utc>>,
     winget_status: WinGetStatus,
+
+    // Performance caches & deferred startup state
+    data_revision: u64,
+    cached_pending_count: usize,
+    cached_dashboard_stats: Option<DashboardStats>,
+    valid_install_locations: HashSet<String>,
+    cjk_font_loaded: bool,
+    cjk_font_loading: bool,
+    startup_tasks_dispatched: bool,
+    launched_at: Instant,
+    frames_rendered: u64,
 
     // Live operation state (third-party apps)
     is_scanning: bool,
@@ -93,6 +110,7 @@ pub struct UpdateHubApp {
     // Diagnostics, motion engine & feedback
     brand_logo: Option<TextureHandle>,
     gpu_renderer_info: String,
+    wgpu_render_state: Option<eframe::egui_wgpu::RenderState>,
     gpu_backdrop_ready: bool,
     motion: AnimationManager,
     toast_banner: Option<(bool, String, Instant)>,
@@ -110,34 +128,61 @@ impl UpdateHubApp {
         cc: &eframe::CreationContext<'_>,
         runtime: Arc<Runtime>,
         db: Database,
-        mut settings: AppSettings,
+        settings: AppSettings,
     ) -> Self {
-        configure_fonts(&cc.egui_ctx);
+        Self::with_window_icon(cc, runtime, db, settings, None)
+    }
+
+    /// Initializes UpdateHub reusing an already-decoded window icon to avoid redundant PNG decoding.
+    pub fn with_window_icon(
+        cc: &eframe::CreationContext<'_>,
+        runtime: Arc<Runtime>,
+        db: Database,
+        mut settings: AppSettings,
+        window_icon: Option<Arc<egui::IconData>>,
+    ) -> Self {
+        // Load CJK font eagerly ONLY if active language is Simplified Chinese; otherwise defer lazily.
+        let cjk_font_loaded = configure_fonts(&cc.egui_ctx, settings.language == Language::ZhCn);
 
         // Reflect actual HKCU startup state on boot so the toggle never lies.
         settings.start_with_windows = is_windows_startup_enabled();
         let palette = Palette::resolve(settings.theme);
         apply_theme(&cc.egui_ctx, palette);
 
-        let brand_logo = load_brand_logo_texture(&cc.egui_ctx);
+        let brand_logo = window_icon
+            .as_deref()
+            .and_then(|icon| load_brand_logo_texture_from_icon(&cc.egui_ctx, icon))
+            .or_else(|| load_brand_logo_texture(&cc.egui_ctx));
 
-        let gpu_renderer_info = cc
-            .wgpu_render_state
+        let wgpu_render_state = cc.wgpu_render_state.clone();
+        let gpu_renderer_info = wgpu_render_state
             .as_ref()
             .map(|rs| {
                 let info = rs.adapter.get_info();
                 format!("{} ({:?})", info.name, info.backend)
             })
             .unwrap_or_else(|| "wgpu".to_string());
-        let gpu_backdrop_ready = init_gpu_backdrop(cc.wgpu_render_state.as_ref());
+
+        // Skip compiling the WGSL backdrop shader at startup when GPU backdrop is disabled.
+        let gpu_backdrop_ready = if settings.performance.gpu_backdrop {
+            init_gpu_backdrop(wgpu_render_state.as_ref())
+        } else {
+            false
+        };
         let reduced_motion = detect_reduced_motion();
         info!(
             renderer = %gpu_renderer_info,
             gpu_backdrop_ready,
             reduced_motion,
+            perf_mode = ?settings.performance.detected_mode(),
+            cjk_font_loaded,
             "Initialized GPU renderer and motion engine"
         );
-        let motion = AnimationManager::new(palette.is_dark, reduced_motion);
+        let motion = AnimationManager::with_performance(
+            palette.is_dark,
+            reduced_motion,
+            settings.performance,
+        );
 
         // Load cached state from SQLite immediately so startup is instantaneous.
         let applications = db.list_applications().unwrap_or_default();
@@ -145,6 +190,7 @@ impl UpdateHubApp {
         let update_history = db.list_update_history(250).unwrap_or_default();
         let scan_history = db.list_scan_history(100).unwrap_or_default();
         let last_scan_at = db.last_scan_time().unwrap_or(None);
+        let cached_pending_count = updates.iter().filter(|u| !u.is_ignored).count();
 
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (settings_watch_tx, settings_watch_rx) = watch::channel(settings.clone());
@@ -182,6 +228,15 @@ impl UpdateHubApp {
                 version: None,
                 error_detail: None,
             },
+            data_revision: 1,
+            cached_pending_count,
+            cached_dashboard_stats: None,
+            valid_install_locations: HashSet::new(),
+            cjk_font_loaded,
+            cjk_font_loading: false,
+            startup_tasks_dispatched: false,
+            launched_at: Instant::now(),
+            frames_rendered: 0,
             is_scanning: false,
             scan_warning: None,
             progress_map: HashMap::new(),
@@ -196,6 +251,7 @@ impl UpdateHubApp {
             settings_view: SettingsViewState::default(),
             brand_logo,
             gpu_renderer_info,
+            wgpu_render_state,
             gpu_backdrop_ready,
             motion,
             toast_banner: None,
@@ -205,11 +261,57 @@ impl UpdateHubApp {
             last_scan_watch_tx,
         };
 
-        // Kick off a fresh non-blocking live detection scan right after window initialization.
-        app.trigger_scan(cc.egui_ctx.clone());
-        // Independently check for UpdateHub's own updates on startup (silent if repo has no release yet).
-        app.trigger_self_update_check(cc.egui_ctx.clone(), true);
+        // Pre-validate cached install paths asynchronously off the UI thread (zero render-loop disk I/O).
+        app.refresh_valid_locations(cc.egui_ctx.clone());
+        // Schedule startup background checks slightly after the initial frames paint so UI opens instantly.
+        cc.egui_ctx.request_repaint_after(Duration::from_millis(90));
         app
+    }
+
+    fn bump_data_revision(&mut self) {
+        self.data_revision = self.data_revision.wrapping_add(1);
+        self.cached_pending_count = self.updates.iter().filter(|u| !u.is_ignored).count();
+        self.cached_dashboard_stats = None;
+    }
+
+    fn ensure_cjk_font(&mut self, ctx: &egui::Context) {
+        if self.cjk_font_loaded || self.cjk_font_loading {
+            return;
+        }
+        self.cjk_font_loading = true;
+        let tx = self.event_tx.clone();
+        let wake_ctx = ctx.clone();
+        self.runtime.spawn_blocking(move || {
+            let loaded = load_cjk_font_bytes();
+            let _ = tx.send(AppEvent::CjkFontLoaded(loaded));
+            wake_ctx.request_repaint();
+        });
+    }
+
+    fn refresh_valid_locations(&mut self, ctx: egui::Context) {
+        let rev = self.data_revision;
+        let paths: Vec<String> = self
+            .applications
+            .iter()
+            .filter_map(|a| a.install_location.as_deref())
+            .filter(|p| !p.trim().is_empty())
+            .map(str::to_string)
+            .collect();
+        if paths.is_empty() {
+            self.valid_install_locations.clear();
+            return;
+        }
+        let tx = self.event_tx.clone();
+        self.runtime.spawn_blocking(move || {
+            let mut valid = HashSet::with_capacity(paths.len());
+            for path in paths {
+                if std::path::Path::new(&path).exists() {
+                    valid.insert(path);
+                }
+            }
+            let _ = tx.send(AppEvent::InstallLocationsChecked(rev, valid));
+            ctx.request_repaint();
+        });
     }
 
     fn i18n(&self) -> I18n {
@@ -220,7 +322,7 @@ impl UpdateHubApp {
         self.toast_banner = Some((ok, msg.into(), Instant::now()));
     }
 
-    fn reload_from_db(&mut self) {
+    fn reload_from_db(&mut self, ctx: &egui::Context) {
         if let Ok(apps) = self.db.list_applications() {
             self.applications = apps;
         }
@@ -237,26 +339,33 @@ impl UpdateHubApp {
             self.last_scan_at = last;
             let _ = self.last_scan_watch_tx.send(last);
         }
+        self.bump_data_revision();
+        self.refresh_valid_locations(ctx.clone());
     }
 
-    fn dashboard_stats(&self) -> DashboardStats {
+    fn dashboard_stats(&mut self) -> DashboardStats {
+        if let Some(cached) = &self.cached_dashboard_stats {
+            return cached.clone();
+        }
         let total_apps = self.applications.len();
         let ignored_apps = self.applications.iter().filter(|a| a.is_ignored).count();
-        let available_updates = self.updates.iter().filter(|u| !u.is_ignored).count();
+        let available_updates = self.cached_pending_count;
         let up_to_date_apps = total_apps
             .saturating_sub(ignored_apps)
             .saturating_sub(available_updates);
         let next_auto_scan_at =
             compute_next_auto_scan(&self.settings, self.last_scan_at, Utc::now());
 
-        DashboardStats {
+        let stats = DashboardStats {
             total_apps,
             available_updates,
             up_to_date_apps,
             ignored_apps,
             last_scan_at: self.last_scan_at,
             next_auto_scan_at,
-        }
+        };
+        self.cached_dashboard_stats = Some(stats.clone());
+        stats
     }
 
     fn trigger_scan(&mut self, ctx: egui::Context) {
@@ -354,7 +463,12 @@ impl UpdateHubApp {
         });
     }
 
-    fn apply_and_persist_settings(&mut self, new_settings: AppSettings, ctx: &egui::Context) {
+    fn apply_and_persist_settings(
+        &mut self,
+        new_settings: AppSettings,
+        ctx: &egui::Context,
+        silent_feedback: bool,
+    ) {
         let i18n = self.i18n();
         let startup_changed = new_settings.start_with_windows != self.settings.start_with_windows;
         if startup_changed {
@@ -411,19 +525,37 @@ impl UpdateHubApp {
             return;
         }
 
+        let theme_changed = new_settings.theme != self.settings.theme;
         let lang_changed = new_settings.language != self.settings.language;
         let log_level_changed = new_settings.log_level != self.settings.log_level;
+        let perf_changed = new_settings.performance != self.settings.performance;
+        let schedule_changed = new_settings.auto_check_enabled != self.settings.auto_check_enabled
+            || new_settings.check_interval_minutes != self.settings.check_interval_minutes;
 
         self.settings = new_settings.clone();
         self.settings_draft = new_settings.clone();
-        self.palette = Palette::resolve(self.settings.theme);
-        apply_theme(ctx, self.palette);
+        if theme_changed {
+            self.palette = Palette::resolve(self.settings.theme);
+            apply_theme(ctx, self.palette);
+        }
+        if perf_changed {
+            if self.settings.performance.gpu_backdrop && !self.gpu_backdrop_ready {
+                self.gpu_backdrop_ready = init_gpu_backdrop(self.wgpu_render_state.as_ref());
+            }
+            self.motion.set_performance(self.settings.performance, ctx);
+        }
         if log_level_changed {
             crate::services::logging::update_log_level(&self.settings.log_level);
+        }
+        if schedule_changed {
+            self.cached_dashboard_stats = None;
         }
         let _ = self.settings_watch_tx.send(new_settings);
 
         if lang_changed {
+            if self.settings.language == Language::ZhCn {
+                self.ensure_cjk_font(ctx);
+            }
             let new_i18n = self.i18n();
             ctx.send_viewport_cmd(ViewportCommand::Title(format!(
                 "{} — {}",
@@ -448,8 +580,10 @@ impl UpdateHubApp {
             }
         }
 
-        self.settings_view.feedback_banner =
-            Some((true, self.i18n().settings_saved_msg().to_string()));
+        if !silent_feedback {
+            self.settings_view.feedback_banner =
+                Some((true, self.i18n().settings_saved_msg().to_string()));
+        }
     }
 
     fn relocate_storage_dir(&mut self, new_dir: PathBuf, ctx: &egui::Context) {
@@ -516,8 +650,8 @@ impl UpdateHubApp {
                 self.db = new_db;
                 let mut updated = self.settings_draft.clone();
                 updated.storage_dir = new_dir;
-                self.apply_and_persist_settings(updated, ctx);
-                self.reload_from_db();
+                self.apply_and_persist_settings(updated, ctx, false);
+                self.reload_from_db(ctx);
                 self.settings_view.feedback_banner = Some((
                     true,
                     i18n.tr(
@@ -559,8 +693,10 @@ impl UpdateHubApp {
                     if let Ok(scans) = self.db.list_scan_history(100) {
                         self.scan_history = scans;
                     }
+                    self.bump_data_revision();
+                    self.refresh_valid_locations(ctx.clone());
 
-                    let pending_count = self.updates.iter().filter(|u| !u.is_ignored).count();
+                    let pending_count = self.cached_pending_count;
                     if pending_count > 0 {
                         send_notification(
                             &self.settings,
@@ -602,7 +738,7 @@ impl UpdateHubApp {
                         );
                         self.progress_map.insert(prog.app_id.clone(), prog);
                         if finished_ok {
-                            self.reload_from_db();
+                            self.reload_from_db(ctx);
                         }
                     }
                     UpdaterEvent::BatchFinished {
@@ -610,7 +746,7 @@ impl UpdateHubApp {
                         failed,
                         cancelled,
                     } => {
-                        self.reload_from_db();
+                        self.reload_from_db(ctx);
                         let summary = format!(
                             "{}: {} | {}: {} | {}: {}",
                             i18n.status_completed(),
@@ -639,6 +775,18 @@ impl UpdateHubApp {
                     if !self.is_scanning {
                         info!("Executing scheduled background scan");
                         self.trigger_scan(ctx.clone());
+                    }
+                }
+                AppEvent::CjkFontLoaded(loaded) => {
+                    self.cjk_font_loading = false;
+                    self.cjk_font_loaded = true;
+                    if let Some((bytes, face_index)) = loaded {
+                        apply_cjk_font(ctx, bytes, face_index);
+                    }
+                }
+                AppEvent::InstallLocationsChecked(rev, valid) => {
+                    if rev == self.data_revision {
+                        self.valid_install_locations = valid;
                     }
                 }
                 AppEvent::SelfUpdate(su_evt) => match su_evt {
@@ -834,6 +982,20 @@ impl eframe::App for UpdateHubApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events(ctx);
 
+        // Defer initial startup scan & self-update check until the first UI frames paint
+        // so UpdateHub renders cached SQLite state instantaneously with zero boot contention.
+        if !self.startup_tasks_dispatched {
+            let elapsed = self.launched_at.elapsed();
+            if self.frames_rendered >= 2 && elapsed >= Duration::from_millis(80) {
+                self.startup_tasks_dispatched = true;
+                self.trigger_scan(ctx.clone());
+                self.trigger_self_update_check(ctx.clone(), true);
+            } else {
+                let wait = Duration::from_millis(85).saturating_sub(elapsed);
+                ctx.request_repaint_after(wait.max(Duration::from_millis(16)));
+            }
+        }
+
         // Auto-dismiss transient toast banner after 6 seconds (without polling while idle)
         if let Some((_, _, shown_at)) = &self.toast_banner {
             let elapsed = shown_at.elapsed();
@@ -847,10 +1009,11 @@ impl eframe::App for UpdateHubApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.frames_rendered = self.frames_rendered.saturating_add(1);
         let ctx = ui.ctx().clone();
         let palette = self.palette;
         let i18n = self.i18n();
-        let pending_count = self.updates.iter().filter(|u| !u.is_ignored).count();
+        let pending_count = self.cached_pending_count;
 
         let any_active_op = self.is_scanning
             || self.uninstalling_app_id.is_some()
@@ -859,18 +1022,18 @@ impl eframe::App for UpdateHubApp {
         let toast_active = self
             .toast_banner
             .as_ref()
-            .map(|(ok, msg, _)| (*ok, msg.clone()));
+            .map(|(ok, msg, _)| (*ok, msg.as_str()));
         let show_update_banner = self.current_page != NavPage::About
             && self.self_update_state.available_release().is_some();
 
-        self.motion.begin_frame(
+        self.motion.begin_frame_borrowed(
             &ctx,
             self.current_page,
             palette.is_dark,
             any_active_op,
             self.self_update_modal_open && self.self_update_state.available_release().is_some(),
             self.apps_view.confirm_uninstall.is_some(),
-            toast_active.as_ref(),
+            toast_active,
             show_update_banner,
         );
 
@@ -883,9 +1046,11 @@ impl eframe::App for UpdateHubApp {
         let self_update_ver = self
             .self_update_state
             .available_release()
-            .map(|r| r.version.clone());
+            .map(|r| r.version.as_str());
+        let performance_mode = self.settings.performance.detected_mode();
 
         let mut toggle_theme_now = false;
+        let mut open_perf_settings = false;
         let prev_page = self.current_page;
         egui::Panel::left("updatehub_sidebar")
             .resizable(false)
@@ -902,20 +1067,33 @@ impl eframe::App for UpdateHubApp {
                     &mut self.current_page,
                     pending_count,
                     self.settings.self_update_channel,
-                    self_update_ver.as_deref(),
+                    self_update_ver,
                     self.is_scanning,
+                    performance_mode,
                 );
                 toggle_theme_now = out.toggle_theme;
+                open_perf_settings = out.open_performance_settings;
             });
+
+        if open_perf_settings {
+            self.current_page = NavPage::Settings;
+        }
 
         if self.current_page != prev_page {
             if prev_page == NavPage::Applications {
                 self.apps_view.confirm_uninstall = None;
             }
             // Start page transition immediately on the same frame the user clicks a sidebar item
-            self.motion
-                .page
-                .update(self.current_page, 0.0, self.motion.reduced_motion);
+            self.motion.page.update(
+                self.current_page,
+                0.0,
+                !self.motion.effective_page_transitions(),
+            );
+        }
+
+        // Load CJK font lazily off-thread only if Settings (language selector) is visited.
+        if self.current_page == NavPage::Settings {
+            self.ensure_cjk_font(&ctx);
         }
 
         if toggle_theme_now {
@@ -947,8 +1125,9 @@ impl eframe::App for UpdateHubApp {
             }
         }
 
-        // Main Content Canvas with edge-to-edge custom WGSL GPU ambient backdrop
-        let outer_canvas_frame = Frame::new().fill(if self.gpu_backdrop_ready {
+        // Main Content Canvas with optional custom WGSL GPU ambient backdrop
+        let use_gpu_backdrop = self.gpu_backdrop_ready && self.motion.should_render_gpu_backdrop();
+        let outer_canvas_frame = Frame::new().fill(if use_gpu_backdrop {
             egui::Color32::TRANSPARENT
         } else {
             palette.bg_canvas
@@ -957,28 +1136,36 @@ impl eframe::App for UpdateHubApp {
         egui::CentralPanel::default()
             .frame(outer_canvas_frame)
             .show(ui, |ui| {
-                let canvas_rect = ui.max_rect();
-                let screen_rect = ctx.content_rect();
-                let ptr_px_x =
-                    screen_rect.min.x + self.motion.pointer_x.value * screen_rect.width();
-                let ptr_px_y =
-                    screen_rect.min.y + self.motion.pointer_y.value * screen_rect.height();
-                let canvas_ptr_uv = [
-                    ((ptr_px_x - canvas_rect.min.x) / canvas_rect.width().max(1.0)).clamp(0.0, 1.0),
-                    ((ptr_px_y - canvas_rect.min.y) / canvas_rect.height().max(1.0))
-                        .clamp(0.0, 1.0),
-                ];
-                let uniforms = BackdropUniforms::from_palette(
-                    palette,
-                    self.motion.elapsed,
-                    self.motion.theme_darkness.value(),
-                    self.motion.scan_energy.value,
-                    self.motion.modal_dim.value,
-                    canvas_ptr_uv,
-                    canvas_rect,
-                    self.motion.reduced_motion,
-                );
-                paint_gpu_backdrop(ui, canvas_rect, uniforms, self.gpu_backdrop_ready);
+                if use_gpu_backdrop {
+                    let canvas_rect = ui.max_rect();
+                    let screen_rect = ctx.content_rect();
+                    let ptr_px_x =
+                        screen_rect.min.x + self.motion.pointer_x.value * screen_rect.width();
+                    let ptr_px_y =
+                        screen_rect.min.y + self.motion.pointer_y.value * screen_rect.height();
+                    let canvas_ptr_uv = [
+                        ((ptr_px_x - canvas_rect.min.x) / canvas_rect.width().max(1.0))
+                            .clamp(0.0, 1.0),
+                        ((ptr_px_y - canvas_rect.min.y) / canvas_rect.height().max(1.0))
+                            .clamp(0.0, 1.0),
+                    ];
+                    let uniforms = BackdropUniforms::from_palette(
+                        palette,
+                        self.motion.elapsed,
+                        self.motion.theme_darkness.value(),
+                        self.motion.scan_energy.value,
+                        self.motion.modal_dim.value,
+                        canvas_ptr_uv,
+                        canvas_rect,
+                        self.motion.reduced_motion,
+                    )
+                    .with_effects(
+                        self.motion.effective_particle_intensity(),
+                        self.motion.effective_pointer_light_intensity(),
+                        self.motion.effective_animate_orbs(),
+                    );
+                    paint_gpu_backdrop(ui, canvas_rect, uniforms, true);
+                }
 
                 Frame::new()
                     .inner_margin(Margin::symmetric(28, 24))
@@ -1069,21 +1256,27 @@ impl eframe::App for UpdateHubApp {
 
                         // Animated transient in-app status toast (smooth entrance & dismissal)
                         if self.motion.toast_presence.is_mounted()
-                            && let Some((ok, msg)) = self.motion.last_toast_content.clone()
+                            && let Some((ok, msg)) = self.motion.last_toast_content.as_ref()
                         {
                             let toast_opacity = self.motion.toast_presence.opacity();
                             let toast_y = -self.motion.toast_presence.y_offset(10.0);
                             let toast_tf =
                                 egui::emath::TSTransform::from_translation(vec2(0.0, toast_y));
-                            let (icon, accent, bg) = if ok {
+                            let (icon, accent, bg) = if *ok {
                                 (Icon::CheckCircle, palette.success, palette.success_subtle)
                             } else {
                                 (Icon::AlertTriangle, palette.error, palette.error_subtle)
                             };
-                            ui.with_visual_transform(toast_tf, |ui| {
-                                ui.multiply_opacity(toast_opacity);
-                                alert_banner(ui, icon, accent, bg, palette.text_primary, &msg);
-                            });
+                            if toast_tf != egui::emath::TSTransform::IDENTITY
+                                || toast_opacity < 0.999
+                            {
+                                ui.with_visual_transform(toast_tf, |ui| {
+                                    ui.multiply_opacity(toast_opacity);
+                                    alert_banner(ui, icon, accent, bg, palette.text_primary, msg);
+                                });
+                            } else {
+                                alert_banner(ui, icon, accent, bg, palette.text_primary, msg);
+                            }
                             ui.add_space(12.0);
                         }
 
@@ -1145,6 +1338,8 @@ impl eframe::App for UpdateHubApp {
                                         &mut app.apps_view,
                                         &app.applications,
                                         &app.updates,
+                                        &app.valid_install_locations,
+                                        app.data_revision,
                                         app.is_scanning,
                                         app.uninstalling_app_id.as_deref(),
                                     );
@@ -1173,7 +1368,7 @@ impl eframe::App for UpdateHubApp {
                                         {
                                             app.show_toast(false, err.to_string());
                                         } else {
-                                            app.reload_from_db();
+                                            app.reload_from_db(&ctx);
                                         }
                                     }
                                     if let Some(target) = act.uninstall_app {
@@ -1212,7 +1407,7 @@ impl eframe::App for UpdateHubApp {
                                         {
                                             app.show_toast(false, err.to_string());
                                         } else {
-                                            app.reload_from_db();
+                                            app.reload_from_db(&ctx);
                                         }
                                     }
                                 }
@@ -1224,6 +1419,7 @@ impl eframe::App for UpdateHubApp {
                                         &mut app.history_view,
                                         &app.update_history,
                                         &app.scan_history,
+                                        app.data_revision,
                                     );
                                 }
                                 NavPage::Settings => {
@@ -1235,9 +1431,14 @@ impl eframe::App for UpdateHubApp {
                                         &app.settings,
                                         &mut app.settings_view,
                                         app.self_update_state.is_busy(),
+                                        app.motion.reduced_motion,
                                     );
                                     if let Some(new_settings) = act.save_settings {
-                                        app.apply_and_persist_settings(new_settings, &ctx);
+                                        app.apply_and_persist_settings(
+                                            new_settings,
+                                            &ctx,
+                                            act.silent_save_feedback,
+                                        );
                                     }
                                     if act.check_self_update {
                                         app.trigger_self_update_check(ctx.clone(), false);

@@ -498,6 +498,160 @@ impl ThemeMode {
     }
 }
 
+/// High-level performance mode controlling UpdateHub v1.2.0 visual and motion features.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum PerformanceMode {
+    /// All v1.2.0 visual and motion features enabled.
+    #[default]
+    Full,
+    /// Disables heavier secondary visual effects while keeping smooth core interactions.
+    Balanced,
+    /// Prioritizes maximum fluidity and minimum RAM, CPU, and GPU usage.
+    Performance,
+    /// Individual feature toggles diverge from the three built-in presets.
+    Custom,
+}
+
+impl PerformanceMode {
+    pub fn label(self, i18n: I18n) -> &'static str {
+        match self {
+            Self::Full => i18n.perf_mode_full(),
+            Self::Balanced => i18n.perf_mode_balanced(),
+            Self::Performance => i18n.perf_mode_performance(),
+            Self::Custom => i18n.perf_mode_custom(),
+        }
+    }
+}
+
+/// Relative resource impact classification shown beside each controllable v1.2.0 feature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PerformanceImpact {
+    High,
+    Medium,
+    Low,
+}
+
+impl PerformanceImpact {
+    pub fn label(self, i18n: I18n) -> &'static str {
+        match self {
+            Self::High => i18n.perf_impact_high(),
+            Self::Medium => i18n.perf_impact_medium(),
+            Self::Low => i18n.perf_impact_low(),
+        }
+    }
+}
+
+/// Granular, independent performance toggles for heavy visual and motion features
+/// introduced in version 1.2.0 Experimental.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PerformanceSettings {
+    /// Custom fullscreen WGSL ambient backdrop shader (`wgpu`).
+    pub gpu_backdrop: bool,
+    /// Two procedural GPU background particle layers and ambient drift.
+    pub background_particles: bool,
+    /// Spring-tracked cursor ambient lighting halo and pointer-wake shader updates.
+    pub pointer_ambient_light: bool,
+    /// Directional page transitions, modal/toast/banner presence animations, and theme crossfade.
+    pub page_transitions: bool,
+    /// Spring-physics microinteractions on buttons, toggles, badges, tabs, and sidebar indicator.
+    pub widget_microinteractions: bool,
+    /// Dynamic hover drop shadows, elevation micro-scale, and glow halos on cards and modals.
+    pub card_elevation_shadows: bool,
+    /// Continuous animations during scans/updates (spinners, progress shimmer, status pulses).
+    pub activity_animations: bool,
+}
+
+impl PerformanceSettings {
+    /// Full preset: all v1.2.0 visual and motion features enabled.
+    pub const fn full() -> Self {
+        Self {
+            gpu_backdrop: true,
+            background_particles: true,
+            pointer_ambient_light: true,
+            page_transitions: true,
+            widget_microinteractions: true,
+            card_elevation_shadows: true,
+            activity_animations: true,
+        }
+    }
+
+    /// Balanced preset: keeps core fluidity and calm GPU backdrop while disabling heavier secondary effects.
+    pub const fn balanced() -> Self {
+        Self {
+            gpu_backdrop: true,
+            background_particles: false,
+            pointer_ambient_light: false,
+            page_transitions: true,
+            widget_microinteractions: true,
+            card_elevation_shadows: false,
+            activity_animations: true,
+        }
+    }
+
+    /// Performance preset: disables heavy visual/motion effects for lowest RAM/CPU/GPU consumption.
+    pub const fn performance() -> Self {
+        Self {
+            gpu_backdrop: false,
+            background_particles: false,
+            pointer_ambient_light: false,
+            page_transitions: false,
+            widget_microinteractions: false,
+            card_elevation_shadows: false,
+            activity_animations: false,
+        }
+    }
+
+    /// Applies one of the three built-in performance presets.
+    pub const fn from_mode(mode: PerformanceMode) -> Self {
+        match mode {
+            PerformanceMode::Full => Self::full(),
+            PerformanceMode::Balanced | PerformanceMode::Custom => Self::balanced(),
+            PerformanceMode::Performance => Self::performance(),
+        }
+    }
+
+    /// Whether GPU background particles are effectively active (requires GPU backdrop).
+    #[inline]
+    pub const fn effective_particles(self) -> bool {
+        self.gpu_backdrop && self.background_particles
+    }
+
+    /// Whether cursor-following ambient light is effectively active (requires GPU backdrop).
+    #[inline]
+    pub const fn effective_pointer_light(self) -> bool {
+        self.gpu_backdrop && self.pointer_ambient_light
+    }
+
+    /// Detects which preset matches the effective active configuration, or [`PerformanceMode::Custom`].
+    pub fn detected_mode(self) -> PerformanceMode {
+        let normalized = Self {
+            gpu_backdrop: self.gpu_backdrop,
+            background_particles: self.effective_particles(),
+            pointer_ambient_light: self.effective_pointer_light(),
+            page_transitions: self.page_transitions,
+            widget_microinteractions: self.widget_microinteractions,
+            card_elevation_shadows: self.card_elevation_shadows,
+            activity_animations: self.activity_animations,
+        };
+        if normalized == Self::full() {
+            PerformanceMode::Full
+        } else if normalized == Self::balanced() {
+            PerformanceMode::Balanced
+        } else if normalized == Self::performance() {
+            PerformanceMode::Performance
+        } else {
+            PerformanceMode::Custom
+        }
+    }
+}
+
+impl Default for PerformanceSettings {
+    fn default() -> Self {
+        Self::full()
+    }
+}
+
 /// Optional HTTPS metadata source for future/custom software catalogs.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CustomSourceConfig {
@@ -511,6 +665,8 @@ pub struct CustomSourceConfig {
 pub struct AppSettings {
     pub theme: ThemeMode,
     pub language: Language,
+    #[serde(default)]
+    pub performance: PerformanceSettings,
     pub auto_check_enabled: bool,
     pub check_interval_minutes: u32,
     pub start_with_windows: bool,
@@ -532,6 +688,7 @@ impl Default for AppSettings {
         Self {
             theme: ThemeMode::Dark,
             language: Language::PtBr,
+            performance: PerformanceSettings::default(),
             auto_check_enabled: true,
             check_interval_minutes: 180, // 3 hours
             start_with_windows: false,

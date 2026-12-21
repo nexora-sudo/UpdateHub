@@ -3,12 +3,12 @@
 
 use crate::ui::icons::{Icon, paint_icon};
 use crate::ui::motion::{
-    Easing, animate_hover, animate_press, animate_scalar, current_motion_frame, lerp, lerp_color,
+    Easing, animate_hover_and_press, animate_scalar, current_motion_frame, lerp, lerp_color,
+    request_continuous_animation,
 };
 use crate::ui::theme::Palette;
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2,
-    vec2,
+    Color32, CornerRadius, FontId, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
 /// Internal shared animated button renderer with smooth hover glow, border transition,
@@ -44,13 +44,17 @@ fn animated_fluent_button(
     let (rect, response) = ui.allocate_exact_size(desired, sense);
 
     let ctx = ui.ctx();
+    let motion = current_motion_frame(ctx);
     let hovered = enabled && response.hovered();
     let pressed = enabled && response.is_pointer_button_down_on();
-    let hover_t = animate_hover(ctx, response.id, hovered);
-    let press_t = animate_press(ctx, response.id, pressed);
+    let (hover_t, press_t) = animate_hover_and_press(ctx, response.id, hovered, pressed);
 
-    // Subtle tactile press scale (never disturbs layout allocation)
-    let scale = 1.0 + hover_t * 0.008 - press_t * 0.032;
+    // Subtle tactile press scale (skipped when microinteractions are disabled)
+    let scale = if motion.allow_microinteractions() {
+        1.0 + hover_t * 0.008 - press_t * 0.032
+    } else {
+        1.0
+    };
     let draw_rect = if (scale - 1.0).abs() > 1e-4 {
         let half = rect.size() * (0.5 * scale);
         egui::Rect::from_center_size(rect.center(), half * 2.0)
@@ -70,8 +74,9 @@ fn animated_fluent_button(
         lerp_color(stroke_idle, stroke_hover, hover_t)
     };
 
-    // Soft outer hover halo glow for primary/danger CTAs
+    // Soft outer hover halo glow for primary/danger CTAs (respects dynamic shadow/glow toggle)
     if enabled
+        && motion.allow_card_shadows()
         && hover_t > 0.02
         && let Some(glow) = glow_color
     {
@@ -238,10 +243,10 @@ pub fn icon_action_button(
     );
 
     let ctx = ui.ctx();
+    let motion = current_motion_frame(ctx);
     let hovered = enabled && response.hovered();
     let pressed = enabled && response.is_pointer_button_down_on();
-    let hover_t = animate_hover(ctx, response.id, hovered);
-    let press_t = animate_press(ctx, response.id, pressed);
+    let (hover_t, press_t) = animate_hover_and_press(ctx, response.id, hovered, pressed);
 
     let bg_idle = Color32::TRANSPARENT;
     let bg_hover = palette.bg_elevated;
@@ -270,7 +275,11 @@ pub fn icon_action_button(
     );
 
     // Subtle animated icon scale on hover/press
-    let icon_scale = 1.0 + hover_t * 0.09 - press_t * 0.12;
+    let icon_scale = if motion.allow_microinteractions() {
+        1.0 + hover_t * 0.09 - press_t * 0.12
+    } else {
+        1.0
+    };
     let icon_base = rect.shrink(6.0);
     let icon_rect = egui::Rect::from_center_size(icon_base.center(), icon_base.size() * icon_scale);
     let icon_color = if enabled {
@@ -296,10 +305,15 @@ pub fn toggle_switch(ui: &mut Ui, palette: Palette, on: &mut bool) -> Response {
     }
 
     let ctx = ui.ctx();
+    let motion = current_motion_frame(ctx);
     let how_on =
         animate_scalar(ctx, response.id, 0x7066_1E01, if *on { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
-    let hover_t = animate_hover(ctx, response.id, response.hovered());
-    let press_t = animate_press(ctx, response.id, response.is_pointer_button_down_on());
+    let (hover_t, press_t) = animate_hover_and_press(
+        ctx,
+        response.id,
+        response.hovered(),
+        response.is_pointer_button_down_on(),
+    );
     let radius = rect.height() * 0.5;
 
     let bg_off = lerp_color(palette.bg_elevated, palette.bg_card_hover, hover_t);
@@ -309,7 +323,7 @@ pub fn toggle_switch(ui: &mut Ui, palette: Palette, on: &mut bool) -> Response {
     let border_off = lerp_color(palette.border, palette.text_secondary, hover_t);
     let border_col = lerp_color(border_off, bg_on, how_on);
 
-    if hover_t > 0.02 && how_on > 0.2 {
+    if motion.allow_card_shadows() && hover_t > 0.02 && how_on > 0.2 {
         ui.painter().rect_filled(
             rect.expand(2.0 * hover_t),
             CornerRadius::same((radius + 2.0) as u8),
@@ -326,8 +340,16 @@ pub fn toggle_switch(ui: &mut Ui, palette: Palette, on: &mut bool) -> Response {
     );
 
     let knob_x = lerp(rect.left() + radius, rect.right() - radius, how_on);
-    let knob_r = (radius - 4.0) + hover_t * 0.65;
-    let stretch_x = press_t * 2.4;
+    let knob_r = if motion.allow_microinteractions() {
+        (radius - 4.0) + hover_t * 0.65
+    } else {
+        radius - 4.0
+    };
+    let stretch_x = if motion.allow_microinteractions() {
+        press_t * 2.4
+    } else {
+        0.0
+    };
     let knob_rect = egui::Rect::from_center_size(
         pos2(knob_x, rect.center().y),
         vec2((knob_r * 2.0) + stretch_x * 2.0, knob_r * 2.0),
@@ -365,6 +387,7 @@ pub fn fluent_progress_bar(
         .rect_filled(rect, CornerRadius::same(4), palette.bg_elevated);
 
     let motion = current_motion_frame(ui.ctx());
+    let allow_activity = motion.allow_activity_animations();
 
     match fraction {
         Some(f) => {
@@ -377,7 +400,7 @@ pub fn fluent_progress_bar(
                     .rect_filled(bar, CornerRadius::same(4), fill_color);
 
                 // Subtle moving light highlight while in progress (< 100%)
-                if !motion.reduced_motion && target > 0.01 && target < 0.995 {
+                if allow_activity && target > 0.01 && target < 0.995 {
                     let t = (ui.input(|i| i.time) as f32 * 0.75) % 1.0;
                     let shimmer_w = (bar.width() * 0.28).clamp(18.0, 72.0);
                     let sx = lerp(
@@ -396,13 +419,13 @@ pub fn fluent_progress_bar(
                             Color32::WHITE.gamma_multiply(0.24),
                         );
                     }
-                    ui.ctx().request_repaint();
+                    request_continuous_animation(ui.ctx());
                 }
             }
         }
         None => {
-            if motion.reduced_motion {
-                // Static calm bar when reduced motion is enabled
+            if !allow_activity {
+                // Static calm bar when continuous activity animations are disabled
                 let seg_w = rect.width() * 0.42;
                 let bar = egui::Rect::from_center_size(rect.center(), vec2(seg_w, height));
                 ui.painter().rect_filled(
@@ -420,15 +443,17 @@ pub fn fluent_progress_bar(
                     pos2((start + seg_w).min(rect.max.x), rect.max.y),
                 );
                 if bar.width() > 1.0 {
-                    ui.painter().rect_filled(
-                        bar.expand(1.5),
-                        CornerRadius::same(5),
-                        fill_color.gamma_multiply(0.18),
-                    );
+                    if motion.allow_card_shadows() {
+                        ui.painter().rect_filled(
+                            bar.expand(1.5),
+                            CornerRadius::same(5),
+                            fill_color.gamma_multiply(0.18),
+                        );
+                    }
                     ui.painter()
                         .rect_filled(bar, CornerRadius::same(4), fill_color);
                 }
-                ui.ctx().request_repaint();
+                request_continuous_animation(ui.ctx());
             }
         }
     }
@@ -449,7 +474,8 @@ pub fn fluent_spinner(ui: &mut Ui, size: f32, color: Color32) {
     );
 
     let motion = current_motion_frame(ui.ctx());
-    let (start_ang, span) = if motion.reduced_motion {
+    let allow_activity = motion.allow_activity_animations();
+    let (start_ang, span) = if !allow_activity {
         (-std::f32::consts::FRAC_PI_2, 2.4)
     } else {
         let time = ui.input(|i| i.time) as f32;
@@ -459,7 +485,7 @@ pub fn fluent_spinner(ui: &mut Ui, size: f32, color: Color32) {
         (angle, arc_span)
     };
 
-    const STEPS: usize = 20;
+    const STEPS: usize = 16;
     let stroke = Stroke::new(stroke_w, color);
     let mut prev = {
         pos2(
@@ -474,8 +500,8 @@ pub fn fluent_spinner(ui: &mut Ui, size: f32, color: Color32) {
         prev = next;
     }
 
-    if !motion.reduced_motion {
-        ui.ctx().request_repaint();
+    if allow_activity {
+        request_continuous_animation(ui.ctx());
     }
 }
 
@@ -491,11 +517,12 @@ pub fn animated_tab_pill(
     let font_id = FontId::proportional(12.5);
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_string(), font_id, palette.text_primary);
+        .layout_no_wrap(label.to_string(), font_id, Color32::PLACEHOLDER);
     let desired = vec2((galley.size().x + 24.0).max(40.0), min_height);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
 
     let ctx = ui.ctx();
+    let motion = current_motion_frame(ctx);
     let active_t = animate_scalar(
         ctx,
         response.id,
@@ -503,10 +530,18 @@ pub fn animated_tab_pill(
         if active { 1.0 } else { 0.0 },
     )
     .clamp(0.0, 1.0);
-    let hover_t = animate_hover(ctx, response.id, response.hovered());
-    let press_t = animate_press(ctx, response.id, response.is_pointer_button_down_on());
+    let (hover_t, press_t) = animate_hover_and_press(
+        ctx,
+        response.id,
+        response.hovered(),
+        response.is_pointer_button_down_on(),
+    );
 
-    let scale = 1.0 - press_t * 0.028;
+    let scale = if motion.allow_microinteractions() {
+        1.0 - press_t * 0.028
+    } else {
+        1.0
+    };
     let draw_rect = if (scale - 1.0).abs() > 1e-4 {
         egui::Rect::from_center_size(rect.center(), rect.size() * scale)
     } else {
@@ -523,7 +558,7 @@ pub fn animated_tab_pill(
         active_t,
     );
 
-    if active_t > 0.05 {
+    if motion.allow_card_shadows() && active_t > 0.05 {
         ui.painter().rect_filled(
             draw_rect.expand(1.5 * active_t),
             CornerRadius::same(9),
@@ -542,13 +577,11 @@ pub fn animated_tab_pill(
         },
         StrokeKind::Inside,
     );
-    ui.painter().text(
-        draw_rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(12.5),
-        fg,
+    let text_pos = pos2(
+        draw_rect.center().x - galley.size().x * 0.5,
+        draw_rect.center().y - galley.size().y * 0.5,
     );
+    ui.painter().galley(text_pos, galley, fg);
 
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

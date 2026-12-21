@@ -14,7 +14,8 @@ pub use easing::{Easing, lerp, lerp_color, scale_around};
 pub use gpu_backdrop::{BackdropUniforms, init_gpu_backdrop, paint_gpu_backdrop};
 pub use manager::{
     AnimationManager, MotionFrame, PageTransitionController, PresenceController, Spring, Tween,
-    animate_badge_pop, animate_hover, animate_press, animate_scalar, current_motion_frame,
+    animate_badge_pop, animate_hover, animate_hover_and_press, animate_press, animate_scalar,
+    current_motion_frame, request_continuous_animation,
 };
 
 /// Queries the Windows OS accessibility setting (`SPI_GETCLIENTAREAANIMATION`) to determine

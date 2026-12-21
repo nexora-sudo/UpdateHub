@@ -29,6 +29,7 @@ pub enum Icon {
     Sun,
     Moon,
     ArrowRight,
+    Gauge,
 }
 
 /// Paints a vector icon centered inside `rect` using crisp anti-aliased strokes.
@@ -238,27 +239,19 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         Icon::Eye | Icon::EyeOff => {
             let rx = s * 0.38;
             let ry = s * 0.2;
-            let pts_top: Vec<Pos2> = (0..=8)
-                .map(|i| {
-                    let t = i as f32 / 8.0;
-                    let x = c.x - rx + 2.0 * rx * t;
-                    let y = c.y - ry * (t * std::f32::consts::PI).sin();
-                    pos2(x, y)
-                })
-                .collect();
-            let pts_bot: Vec<Pos2> = (0..=8)
-                .map(|i| {
-                    let t = i as f32 / 8.0;
-                    let x = c.x - rx + 2.0 * rx * t;
-                    let y = c.y + ry * (t * std::f32::consts::PI).sin();
-                    pos2(x, y)
-                })
-                .collect();
-            for w in pts_top.windows(2) {
-                painter.line_segment([w[0], w[1]], stroke);
-            }
-            for w in pts_bot.windows(2) {
-                painter.line_segment([w[0], w[1]], stroke);
+            const EYE_STEPS: usize = 8;
+            let mut prev_top = pos2(c.x - rx, c.y);
+            let mut prev_bot = prev_top;
+            for i in 1..=EYE_STEPS {
+                let t = i as f32 / EYE_STEPS as f32;
+                let x = c.x - rx + 2.0 * rx * t;
+                let dy = ry * (t * std::f32::consts::PI).sin();
+                let next_top = pos2(x, c.y - dy);
+                let next_bot = pos2(x, c.y + dy);
+                painter.line_segment([prev_top, next_top], stroke);
+                painter.line_segment([prev_bot, next_bot], stroke);
+                prev_top = next_top;
+                prev_bot = next_bot;
             }
             painter.circle_filled(c, s * 0.1, color);
             if icon == Icon::EyeOff {
@@ -332,6 +325,25 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.line_segment([right, right + vec2(-s * 0.18, -s * 0.18)], stroke);
             painter.line_segment([right, right + vec2(-s * 0.18, s * 0.18)], stroke);
         }
+        Icon::Gauge => {
+            let r = s * 0.38;
+            let dial_center = pos2(c.x, c.y + s * 0.08);
+            draw_arc(
+                painter,
+                dial_center,
+                r,
+                std::f32::consts::PI * 0.92,
+                std::f32::consts::PI * 2.08,
+                stroke,
+            );
+            let needle_ang = -std::f32::consts::FRAC_PI_4;
+            let needle_tip = pos2(
+                dial_center.x + r * 0.68 * needle_ang.cos(),
+                dial_center.y + r * 0.68 * needle_ang.sin(),
+            );
+            painter.line_segment([dial_center, needle_tip], stroke);
+            painter.circle_filled(dial_center, s * 0.09, color);
+        }
     }
 }
 
@@ -349,33 +361,47 @@ fn draw_arc(
     end: f32,
     stroke: Stroke,
 ) {
-    let steps = 16;
-    let pts: Vec<Pos2> = (0..=steps)
-        .map(|i| {
-            let t = i as f32 / steps as f32;
-            let a = start + (end - start) * t;
-            pos2(center.x + radius * a.cos(), center.y + radius * a.sin())
-        })
-        .collect();
-    for pair in pts.windows(2) {
-        painter.line_segment([pair[0], pair[1]], stroke);
+    const STEPS: usize = 16;
+    let mut prev = pos2(
+        center.x + radius * start.cos(),
+        center.y + radius * start.sin(),
+    );
+    for i in 1..=STEPS {
+        let t = i as f32 / STEPS as f32;
+        let a = start + (end - start) * t;
+        let next = pos2(center.x + radius * a.cos(), center.y + radius * a.sin());
+        painter.line_segment([prev, next], stroke);
+        prev = next;
     }
 }
 
 /// Embedded official UpdateHub PNG icon bytes (256×256 RGBA with transparent corners).
 const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
 
-/// Loads the embedded UpdateHub icon as a cached GPU texture for the Sidebar and About hero.
-pub fn load_brand_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let img = image::load_from_memory(APP_ICON_PNG).ok()?.to_rgba8();
-    let (w, h) = img.dimensions();
-    let color_image =
-        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
+/// Uploads an already-decoded [`egui::IconData`] image as a cached GPU texture,
+/// avoiding redundant PNG decompression during startup.
+pub fn load_brand_logo_texture_from_icon(
+    ctx: &egui::Context,
+    icon_data: &egui::IconData,
+) -> Option<egui::TextureHandle> {
+    if icon_data.width <= 1 || icon_data.height <= 1 {
+        return None;
+    }
+    let color_image = egui::ColorImage::from_rgba_unmultiplied(
+        [icon_data.width as usize, icon_data.height as usize],
+        &icon_data.rgba,
+    );
     Some(ctx.load_texture(
         "updatehub_brand_logo",
         color_image,
         egui::TextureOptions::LINEAR,
     ))
+}
+
+/// Loads the embedded UpdateHub icon as a cached GPU texture for the Sidebar and About hero.
+pub fn load_brand_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let icon = generate_window_icon();
+    load_brand_logo_texture_from_icon(ctx, &icon)
 }
 
 /// Decodes the embedded UpdateHub PNG icon into `egui::IconData` for the native window & taskbar.

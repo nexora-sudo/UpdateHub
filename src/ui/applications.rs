@@ -10,12 +10,11 @@ use crate::ui::components::controls::{
     danger_button, fluent_spinner, icon_action_button, primary_button, secondary_button,
 };
 use crate::ui::icons::{Icon, paint_icon};
-use crate::ui::motion::{PresenceController, scale_around};
+use crate::ui::motion::{PresenceController, current_motion_frame, scale_around};
 use crate::ui::theme::Palette;
 use crate::utils::i18n::I18n;
 use egui::{ComboBox, RichText, ScrollArea, TextEdit, Ui, vec2};
 use std::collections::HashSet;
-use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AppSortOrder {
@@ -25,8 +24,7 @@ pub enum AppSortOrder {
     Source,
 }
 
-/// UI filter & confirmation dialog state for the Applications page.
-#[derive(Default)]
+/// UI filter, cached index, & confirmation dialog state for the Applications page.
 pub struct ApplicationsViewState {
     pub search_query: String,
     pub selected_category: Option<AppCategory>,
@@ -35,6 +33,35 @@ pub struct ApplicationsViewState {
     pub confirm_uninstall: Option<Application>,
     /// Retains the last dialog target during the smooth exit animation.
     pub exiting_uninstall_target: Option<Application>,
+
+    // Per-revision & filter caches avoiding per-frame allocations, lowercasing, and sorting
+    cached_data_rev: u64,
+    cached_query: String,
+    cached_category: Option<AppCategory>,
+    cached_sort: AppSortOrder,
+    cached_show_ignored: bool,
+    cached_filtered_indices: Vec<usize>,
+    cached_updatable_ids: HashSet<String>,
+}
+
+impl Default for ApplicationsViewState {
+    fn default() -> Self {
+        Self {
+            search_query: String::new(),
+            selected_category: None,
+            sort_order: AppSortOrder::default(),
+            show_ignored: false,
+            confirm_uninstall: None,
+            exiting_uninstall_target: None,
+            cached_data_rev: u64::MAX,
+            cached_query: String::new(),
+            cached_category: None,
+            cached_sort: AppSortOrder::default(),
+            cached_show_ignored: false,
+            cached_filtered_indices: Vec::new(),
+            cached_updatable_ids: HashSet::new(),
+        }
+    }
 }
 
 /// Actions emitted from the Applications page.
@@ -56,16 +83,20 @@ pub fn show_applications(
     state: &mut ApplicationsViewState,
     applications: &[Application],
     updates: &[AvailableUpdate],
+    valid_install_locations: &HashSet<String>,
+    data_rev: u64,
     is_scanning: bool,
     uninstalling_app_id: Option<&str>,
 ) -> ApplicationsActions {
     let mut actions = ApplicationsActions::default();
 
-    let updatable_ids: HashSet<&str> = updates
-        .iter()
-        .filter(|u| !u.is_ignored)
-        .map(|u| u.app_id.as_str())
-        .collect();
+    if state.cached_data_rev != data_rev {
+        state.cached_updatable_ids = updates
+            .iter()
+            .filter(|u| !u.is_ignored)
+            .map(|u| u.app_id.clone())
+            .collect();
+    }
 
     page_header(ui, palette, i18n.apps_title(), i18n.apps_subtitle(), |ui| {
         let label = if is_scanning {
@@ -155,64 +186,87 @@ pub fn show_applications(
 
     ui.add_space(12.0);
 
-    // Filter and sort applications (full Unicode lowercase matching for PT-BR accents & CJK)
-    let query_lower = state.search_query.trim().to_lowercase();
-    let mut filtered: Vec<&Application> = applications
-        .iter()
-        .filter(|app| {
-            if !state.show_ignored && app.is_ignored {
-                return false;
-            }
-            if let Some(cat) = state.selected_category
-                && app.category != cat
-            {
-                return false;
-            }
-            if !query_lower.is_empty() {
-                let in_name = app.name.to_lowercase().contains(&query_lower);
-                let in_pub = app
-                    .publisher
-                    .as_deref()
-                    .is_some_and(|p| p.to_lowercase().contains(&query_lower));
-                let in_pkg = app
-                    .package_id
-                    .as_deref()
-                    .is_some_and(|p| p.to_lowercase().contains(&query_lower));
-                if !in_name && !in_pub && !in_pkg {
-                    return false;
-                }
-            }
-            true
-        })
-        .collect();
+    // Recompute filtered + sorted indices ONLY when dataset or filter controls actually change.
+    let filters_dirty = state.cached_data_rev != data_rev
+        || state.cached_query != state.search_query
+        || state.cached_category != state.selected_category
+        || state.cached_sort != state.sort_order
+        || state.cached_show_ignored != state.show_ignored;
 
-    match state.sort_order {
-        AppSortOrder::NameAsc => {
-            filtered.sort_by_key(|a| a.name.to_lowercase());
+    if filters_dirty {
+        let query_lower = state.search_query.trim().to_lowercase();
+        let mut indices: Vec<usize> = applications
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, app)| {
+                if !state.show_ignored && app.is_ignored {
+                    return None;
+                }
+                if let Some(cat) = state.selected_category
+                    && app.category != cat
+                {
+                    return None;
+                }
+                if !query_lower.is_empty() {
+                    let in_name = app.name.to_lowercase().contains(&query_lower);
+                    let in_pub = app
+                        .publisher
+                        .as_deref()
+                        .is_some_and(|p| p.to_lowercase().contains(&query_lower));
+                    let in_pkg = app
+                        .package_id
+                        .as_deref()
+                        .is_some_and(|p| p.to_lowercase().contains(&query_lower));
+                    if !in_name && !in_pub && !in_pkg {
+                        return None;
+                    }
+                }
+                Some(idx)
+            })
+            .collect();
+
+        match state.sort_order {
+            AppSortOrder::NameAsc => {
+                indices.sort_by_cached_key(|&i| applications[i].name.to_lowercase());
+            }
+            AppSortOrder::NameDesc => {
+                indices.sort_by_cached_key(|&i| {
+                    std::cmp::Reverse(applications[i].name.to_lowercase())
+                });
+            }
+            AppSortOrder::Source => {
+                indices.sort_by_cached_key(|&i| {
+                    (
+                        applications[i].source.as_db_str(),
+                        applications[i].name.to_lowercase(),
+                    )
+                });
+            }
         }
-        AppSortOrder::NameDesc => {
-            filtered.sort_by_key(|a| std::cmp::Reverse(a.name.to_lowercase()));
-        }
-        AppSortOrder::Source => {
-            filtered.sort_by(|a, b| {
-                a.source
-                    .as_db_str()
-                    .cmp(&b.source.as_db_str())
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            });
-        }
+
+        state.cached_data_rev = data_rev;
+        state.cached_query.clear();
+        state.cached_query.push_str(&state.search_query);
+        state.cached_category = state.selected_category;
+        state.cached_sort = state.sort_order;
+        state.cached_show_ignored = state.show_ignored;
+        state.cached_filtered_indices = indices;
     }
 
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(format!("{} / {}", filtered.len(), applications.len()))
-                .size(12.0)
-                .color(palette.text_muted),
+            RichText::new(format!(
+                "{} / {}",
+                state.cached_filtered_indices.len(),
+                applications.len()
+            ))
+            .size(12.0)
+            .color(palette.text_muted),
         );
     });
     ui.add_space(6.0);
 
-    if filtered.is_empty() {
+    if state.cached_filtered_indices.is_empty() {
         empty_state_card(
             ui,
             palette,
@@ -223,15 +277,22 @@ pub fn show_applications(
             i18n.apps_subtitle(),
         );
     } else {
+        // Virtualized list: only lays out and paints rows currently inside the visible viewport.
+        let total_rows = state.cached_filtered_indices.len();
+        const ROW_CARD_INNER_H: f32 = 38.0;
+        const ROW_CARD_OUTER_H: f32 = 64.0; // 38 inner + 24 vertical margin + 2 border
+        ui.spacing_mut().item_spacing.y = 7.0;
         ScrollArea::vertical()
             .id_salt("applications_list_scroll")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for app in filtered {
-                    let has_update = updatable_ids.contains(app.id.as_str());
+            .show_rows(ui, ROW_CARD_OUTER_H, total_rows, |ui, row_range| {
+                for visible_pos in row_range {
+                    let app = &applications[state.cached_filtered_indices[visible_pos]];
+                    let has_update = state.cached_updatable_ids.contains(app.id.as_str());
                     let is_uninstalling = uninstalling_app_id == Some(app.id.as_str());
 
                     interactive_list_card(ui, palette, ("app_row", &app.id), |ui| {
+                        ui.set_height(ROW_CARD_INNER_H);
                         egui::Sides::new().shrink_left().spacing(12.0).show(
                             ui,
                             |ui| {
@@ -356,10 +417,11 @@ pub fn show_applications(
                                         ));
                                     }
 
+                                    // Uses async pre-validated path set (zero per-frame disk I/O).
                                     let valid_loc = app
                                         .install_location
                                         .as_deref()
-                                        .filter(|p| Path::new(p).exists());
+                                        .filter(|p| valid_install_locations.contains(*p));
                                     if icon_action_button(
                                         ui,
                                         palette,
@@ -397,7 +459,6 @@ pub fn show_applications(
                             },
                         );
                     });
-                    ui.add_space(7.0);
                 }
             });
     }
@@ -432,18 +493,23 @@ pub fn show_applications(
                 }
             });
 
+        let allow_shadows = current_motion_frame(ctx).allow_card_shadows();
         let area_resp = egui::Area::new(egui::Id::unique("confirm_uninstall_dialog"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 ui.multiply_opacity(opacity);
-                let shadow = egui::Shadow {
-                    offset: [0, 10],
-                    blur: 28,
-                    spread: 2,
-                    color: egui::Color32::from_black_alpha(
-                        ((if palette.is_dark { 140.0 } else { 50.0 }) * opacity).round() as u8,
-                    ),
+                let shadow = if allow_shadows {
+                    egui::Shadow {
+                        offset: [0, 10],
+                        blur: 28,
+                        spread: 2,
+                        color: egui::Color32::from_black_alpha(
+                            ((if palette.is_dark { 140.0 } else { 50.0 }) * opacity).round() as u8,
+                        ),
+                    }
+                } else {
+                    egui::Shadow::NONE
                 };
                 egui::Frame::new()
                     .fill(palette.bg_card)
@@ -501,7 +567,9 @@ pub fn show_applications(
             uninstall_modal_presence.scale(0.94),
             vec2(0.0, uninstall_modal_presence.y_offset(12.0)),
         );
-        ctx.transform_layer_shapes_after_rounding(area_resp.response.layer_id, modal_tf);
+        if modal_tf != egui::emath::TSTransform::IDENTITY {
+            ctx.transform_layer_shapes_after_rounding(area_resp.response.layer_id, modal_tf);
+        }
 
         if close_dialog {
             state.confirm_uninstall = None;

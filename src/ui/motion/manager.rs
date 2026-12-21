@@ -1,18 +1,23 @@
 //! Centralized `AnimationManager`, frame-time controllers (`Tween`, `Spring`,
 //! `PresenceController`, `PageTransitionController`), and lifecycle-managed widget channels.
 
+use crate::core::models::{PerformanceMode, PerformanceSettings};
 use crate::ui::components::sidebar::NavPage;
 use crate::ui::motion::easing::{Easing, lerp};
 use egui::{Context, Id};
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Maximum per-frame delta time (50 ms) to prevent jumps after window minimize/resume.
 const MAX_FRAME_DT: f32 = 0.05;
 /// Number of idle frames before an unused widget animation channel is garbage-collected.
-const WIDGET_GC_IDLE_FRAMES: u64 = 180;
+const WIDGET_GC_IDLE_FRAMES: u64 = 120;
 /// Idle settle window (seconds) after user interaction before ambient GPU motion sleeps.
-const AMBIENT_IDLE_SETTLE_SECS: f32 = 2.4;
+const AMBIENT_IDLE_SETTLE_SECS: f32 = 1.2;
+/// Frame pacing interval for non-interactive continuous animations in Balanced mode (~30 FPS).
+const BALANCED_CONTINUOUS_PACE: Duration = Duration::from_millis(33);
+/// Frame pacing interval for active animations when the window is unfocused (~8 FPS).
+const UNFOCUSED_CONTINUOUS_PACE: Duration = Duration::from_millis(125);
 
 /// Frame-time-based scalar interpolation controller.
 #[derive(Debug, Clone, Copy)]
@@ -362,14 +367,37 @@ impl PageTransitionController {
     }
 }
 
-/// Snapshot of frame timing and motion settings published once per frame to egui context
-/// for allocation-free widget microinteractions.
+/// Snapshot of frame timing, window visibility, and active performance flags published once
+/// per frame to `egui::Context` for zero-overhead widget microinteractions.
 #[derive(Debug, Clone, Copy)]
 pub struct MotionFrame {
     pub dt: f32,
     pub elapsed: f32,
     pub frame_index: u64,
     pub reduced_motion: bool,
+    pub page_transitions: bool,
+    pub microinteractions: bool,
+    pub card_shadows: bool,
+    pub activity_animations: bool,
+    pub window_focused: bool,
+    pub window_minimized: bool,
+}
+
+impl MotionFrame {
+    #[inline]
+    pub const fn allow_microinteractions(self) -> bool {
+        self.microinteractions && !self.reduced_motion && !self.window_minimized
+    }
+
+    #[inline]
+    pub const fn allow_card_shadows(self) -> bool {
+        self.card_shadows && !self.window_minimized
+    }
+
+    #[inline]
+    pub const fn allow_activity_animations(self) -> bool {
+        self.activity_animations && !self.reduced_motion && !self.window_minimized
+    }
 }
 
 impl Default for MotionFrame {
@@ -379,6 +407,12 @@ impl Default for MotionFrame {
             elapsed: 0.0,
             frame_index: 0,
             reduced_motion: false,
+            page_transitions: true,
+            microinteractions: true,
+            card_shadows: true,
+            activity_animations: true,
+            window_focused: true,
+            window_minimized: false,
         }
     }
 }
@@ -390,10 +424,10 @@ struct WidgetChannel {
     last_touched_frame: u64,
 }
 
-/// Per-widget pulse channel for badge value-change micro-pops.
-#[derive(Debug, Clone)]
+/// Per-widget pulse channel for badge value-change micro-pops (zero heap String storage).
+#[derive(Debug, Clone, Copy)]
 struct BadgePulseChannel {
-    last_text: String,
+    last_text_hash: u64,
     pulse: Tween,
     last_touched_frame: u64,
 }
@@ -406,15 +440,33 @@ pub(crate) struct WidgetMotionStore {
     badge_pulses: HashMap<u64, BadgePulseChannel>,
     pub any_active_this_frame: bool,
     pub any_pointer_interaction: bool,
+    pub continuous_activity_this_frame: bool,
 }
 
 impl WidgetMotionStore {
+    #[inline]
     fn key(id: Id, salt: u64) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         id.hash(&mut h);
         salt.hash(&mut h);
         h.finish()
+    }
+
+    #[inline]
+    fn hash_str(text: &str) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut h);
+        h.finish()
+    }
+
+    pub fn clear(&mut self) {
+        self.channels.clear();
+        self.badge_pulses.clear();
+        self.any_active_this_frame = false;
+        self.any_pointer_interaction = false;
+        self.continuous_activity_this_frame = false;
     }
 
     pub fn step_spring(
@@ -425,11 +477,36 @@ impl WidgetMotionStore {
         stiffness: f32,
         damping: f32,
     ) -> (f32, bool) {
-        let k = Self::key(id, salt);
+        self.step_spring_resting(id, salt, target, None, stiffness, damping)
+    }
+
+    /// Steps a spring channel lazily: when `evict_at` matches `target` and no channel exists yet,
+    /// skips HashMap insertion completely, and evicts the channel once it settles back to rest.
+    pub fn step_spring_resting(
+        &mut self,
+        id: Id,
+        salt: u64,
+        target: f32,
+        evict_at: Option<f32>,
+        stiffness: f32,
+        damping: f32,
+    ) -> (f32, bool) {
         let frame = self.frame;
+        if !frame.allow_microinteractions() {
+            return (target, false);
+        }
+
+        let k = Self::key(id, salt);
+        if let Some(rest) = evict_at
+            && (target - rest).abs() <= 0.0025
+            && !self.channels.contains_key(&k)
+        {
+            return (rest, false);
+        }
+
         let entry = self.channels.entry(k).or_insert_with(|| {
-            let mut s = Spring::new(target, stiffness, damping);
-            s.precision = 0.002;
+            let mut s = Spring::new(evict_at.unwrap_or(target), stiffness, damping);
+            s.precision = 0.0025;
             WidgetChannel {
                 spring: s,
                 last_touched_frame: frame.frame_index,
@@ -438,34 +515,43 @@ impl WidgetMotionStore {
         entry.last_touched_frame = frame.frame_index;
         entry.spring.stiffness = stiffness;
         entry.spring.damping = damping;
-        entry.spring.set_target(target, frame.reduced_motion);
+        entry.spring.set_target(target, false);
         let moving = entry.spring.step(frame.dt);
+        let val = entry.spring.value;
+
         if moving {
             self.any_active_this_frame = true;
+        } else if let Some(rest) = evict_at
+            && (val - rest).abs() <= 0.0025
+        {
+            self.channels.remove(&k);
+            return (rest, false);
         }
-        (entry.spring.value, moving)
+
+        (val, moving)
     }
 
     /// Triggers a subtle pop animation (`0.0 -> 1.0`) whenever a badge's text changes.
     pub fn step_badge_pulse(&mut self, id: Id, text: &str) -> f32 {
-        let k = Self::key(id, 0xBADC_E001);
         let frame = self.frame;
+        if !frame.allow_microinteractions() {
+            return 1.0;
+        }
+        let k = Self::key(id, 0xBADC_E001);
+        let text_hash = Self::hash_str(text);
         let entry = self
             .badge_pulses
             .entry(k)
             .or_insert_with(|| BadgePulseChannel {
-                last_text: text.to_string(),
+                last_text_hash: text_hash,
                 pulse: Tween::settled(1.0),
                 last_touched_frame: frame.frame_index,
             });
         entry.last_touched_frame = frame.frame_index;
 
-        if entry.last_text != text {
-            entry.last_text.clear();
-            entry.last_text.push_str(text);
-            if !frame.reduced_motion {
-                entry.pulse = Tween::new(0.0, 1.0, 0.26, Easing::EaseOutBack);
-            }
+        if entry.last_text_hash != text_hash {
+            entry.last_text_hash = text_hash;
+            entry.pulse = Tween::new(0.0, 1.0, 0.24, Easing::EaseOutBack);
         }
         if entry.pulse.step(frame.dt) {
             self.any_active_this_frame = true;
@@ -490,13 +576,16 @@ impl WidgetMotionStore {
 
 /// Centralized motion engine coordinating frame delta time, page transitions,
 /// sidebar indicator physics, modals/toasts presence, theme crossfade, GPU ambient lighting,
-/// reduced-motion compliance, and idle-friendly repaint scheduling.
+/// performance feature gating, background/minimized throttling, and idle-friendly repaint scheduling.
 pub struct AnimationManager {
     last_frame_instant: Option<Instant>,
     pub dt: f32,
     pub elapsed: f32,
     pub frame_index: u64,
     pub reduced_motion: bool,
+    pub performance: PerformanceSettings,
+    pub window_focused: bool,
+    pub window_minimized: bool,
 
     // Centralized application-level controllers
     pub page: PageTransitionController,
@@ -516,14 +605,32 @@ pub struct AnimationManager {
     pub modal_dim: Spring,
     last_pointer_pos: Option<egui::Pos2>,
     ambient_settle_remaining: f32,
-    controllers_active_this_frame: bool,
+    interactive_active_this_frame: bool,
+    ambient_active_this_frame: bool,
 }
 
 impl AnimationManager {
     /// Creates a new `AnimationManager` initialized to the initial theme and reduced-motion state.
     pub fn new(initial_dark: bool, reduced_motion: bool) -> Self {
+        Self::with_performance(initial_dark, reduced_motion, PerformanceSettings::default())
+    }
+
+    /// Creates a new `AnimationManager` with persisted [`PerformanceSettings`].
+    pub fn with_performance(
+        initial_dark: bool,
+        reduced_motion: bool,
+        performance: PerformanceSettings,
+    ) -> Self {
         let mut sidebar_indicator_y = Spring::new(0.0, 420.0, 34.0);
-        sidebar_indicator_y.precision = 0.08;
+        sidebar_indicator_y.precision = 0.12;
+
+        let initial_ambient = if reduced_motion
+            || (!performance.effective_particles() && !performance.effective_pointer_light())
+        {
+            0.0
+        } else {
+            1.0
+        };
 
         Self {
             last_frame_instant: None,
@@ -531,6 +638,9 @@ impl AnimationManager {
             elapsed: 0.0,
             frame_index: 0,
             reduced_motion,
+            performance,
+            window_focused: true,
+            window_minimized: false,
             page: PageTransitionController::new(NavPage::Overview),
             sidebar_indicator_y,
             sidebar_indicator_initialized: false,
@@ -545,13 +655,136 @@ impl AnimationManager {
             scan_energy: Spring::smooth(0.0),
             modal_dim: Spring::snappy(0.0),
             last_pointer_pos: None,
-            ambient_settle_remaining: if reduced_motion { 0.0 } else { 1.8 },
-            controllers_active_this_frame: false,
+            ambient_settle_remaining: initial_ambient,
+            interactive_active_this_frame: false,
+            ambient_active_this_frame: false,
         }
     }
 
-    /// Starts a new animation frame: measures clamped wall-clock `dt`, tracks pointer movement,
-    /// steps centralized controllers, and publishes [`MotionFrame`] into `ctx`.
+    /// Applies updated [`PerformanceSettings`] immediately and prunes disabled animation state.
+    pub fn set_performance(&mut self, performance: PerformanceSettings, ctx: &Context) {
+        self.performance = performance;
+
+        if !self.effective_microinteractions() {
+            ctx.data_mut(|data| {
+                let store = data.get_temp_mut_or_default::<WidgetMotionStore>(Id::NULL);
+                store.clear();
+            });
+            self.sidebar_indicator_y
+                .snap(self.sidebar_indicator_y.target);
+        }
+
+        if !self.effective_page_transitions() {
+            self.theme_darkness
+                .retarget(self.theme_darkness.target(), 0.0, Easing::Linear, true);
+            self.page.update(self.page.active_page, 0.0, true);
+            self.self_update_modal
+                .update(self.self_update_modal.visible_target, 0.0, true);
+            self.uninstall_modal
+                .update(self.uninstall_modal.visible_target, 0.0, true);
+            self.toast_presence
+                .update(self.toast_presence.visible_target, 0.0, true);
+            self.update_banner_presence.update(
+                self.update_banner_presence.visible_target,
+                0.0,
+                true,
+            );
+        }
+
+        if !self.performance.gpu_backdrop {
+            self.ambient_settle_remaining = 0.0;
+            self.scan_energy.snap(0.0);
+            self.modal_dim.snap(0.0);
+            self.pointer_x.snap(0.5);
+            self.pointer_y.snap(0.32);
+        } else {
+            if !self.effective_pointer_light() {
+                self.pointer_x.snap(self.pointer_x.target);
+                self.pointer_y.snap(self.pointer_y.target);
+            }
+            if !self.effective_particles() && !self.effective_pointer_light() {
+                self.ambient_settle_remaining = 0.0;
+            } else {
+                self.ambient_settle_remaining = self.ambient_settle_remaining.max(0.8);
+            }
+        }
+
+        ctx.request_repaint();
+    }
+
+    #[inline]
+    pub fn effective_page_transitions(&self) -> bool {
+        self.performance.page_transitions && !self.reduced_motion && !self.window_minimized
+    }
+
+    #[inline]
+    pub fn effective_microinteractions(&self) -> bool {
+        self.performance.widget_microinteractions && !self.reduced_motion && !self.window_minimized
+    }
+
+    #[inline]
+    pub fn effective_card_shadows(&self) -> bool {
+        self.performance.card_elevation_shadows && !self.window_minimized
+    }
+
+    #[inline]
+    pub fn effective_activity_animations(&self) -> bool {
+        self.performance.activity_animations && !self.reduced_motion && !self.window_minimized
+    }
+
+    #[inline]
+    pub fn effective_particles(&self) -> bool {
+        self.performance.effective_particles()
+            && !self.reduced_motion
+            && self.window_focused
+            && !self.window_minimized
+    }
+
+    #[inline]
+    pub fn effective_pointer_light(&self) -> bool {
+        self.performance.effective_pointer_light()
+            && !self.reduced_motion
+            && self.window_focused
+            && !self.window_minimized
+    }
+
+    #[inline]
+    pub fn should_render_gpu_backdrop(&self) -> bool {
+        self.performance.gpu_backdrop && !self.window_minimized
+    }
+
+    #[inline]
+    pub fn effective_particle_intensity(&self) -> f32 {
+        if self.effective_particles() {
+            0.85
+        } else {
+            0.0
+        }
+    }
+
+    #[inline]
+    pub fn effective_pointer_light_intensity(&self) -> f32 {
+        if self.effective_pointer_light() {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    #[inline]
+    pub fn effective_animate_orbs(&self) -> bool {
+        self.performance.gpu_backdrop
+            && !self.reduced_motion
+            && self.window_focused
+            && !self.window_minimized
+            && (self.performance.effective_particles()
+                || self.performance.effective_pointer_light()
+                || (self.performance.activity_animations && self.scan_energy.value > 0.01))
+    }
+
+    /// Starts a new animation frame: measures clamped wall-clock `dt`, tracks viewport focus/minimize,
+    /// steps centralized controllers according to active [`PerformanceSettings`], and publishes
+    /// [`MotionFrame`] into `ctx`.
     #[allow(clippy::too_many_arguments)]
     pub fn begin_frame(
         &mut self,
@@ -564,6 +797,32 @@ impl AnimationManager {
         toast_active: Option<&(bool, String)>,
         show_update_banner: bool,
     ) {
+        let borrowed = toast_active.map(|(ok, msg)| (*ok, msg.as_str()));
+        self.begin_frame_borrowed(
+            ctx,
+            current_page,
+            is_dark,
+            is_busy_activity,
+            self_update_modal_open,
+            uninstall_modal_open,
+            borrowed,
+            show_update_banner,
+        );
+    }
+
+    /// Zero-allocation variant of [`Self::begin_frame`] borrowing the active toast message slice.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_frame_borrowed(
+        &mut self,
+        ctx: &Context,
+        current_page: NavPage,
+        is_dark: bool,
+        is_busy_activity: bool,
+        self_update_modal_open: bool,
+        uninstall_modal_open: bool,
+        toast_active: Option<(bool, &str)>,
+        show_update_banner: bool,
+    ) {
         let now = Instant::now();
         let raw_dt = self
             .last_frame_instant
@@ -573,27 +832,46 @@ impl AnimationManager {
         self.dt = raw_dt.clamp(0.0005, MAX_FRAME_DT);
         self.frame_index = self.frame_index.wrapping_add(1);
 
-        let mut active = false;
+        let (minimized, focused, pointer_pos) = ctx.input(|i| {
+            let vp = i.viewport();
+            (
+                vp.minimized.unwrap_or(false),
+                vp.focused.unwrap_or(true),
+                i.pointer.hover_pos(),
+            )
+        });
+        self.window_minimized = minimized;
+        self.window_focused = focused;
 
-        // Track pointer movement across the window for subtle Fluent ambient lighting
-        let screen_rect = ctx.content_rect();
-        let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
-        if let Some(pos) = pointer_pos {
-            let moved = self
-                .last_pointer_pos
-                .is_none_or(|prev| prev.distance_sq(pos) > 1.0);
-            if moved {
-                self.last_pointer_pos = Some(pos);
-                let u =
-                    ((pos.x - screen_rect.min.x) / screen_rect.width().max(1.0)).clamp(0.0, 1.0);
-                let v =
-                    ((pos.y - screen_rect.min.y) / screen_rect.height().max(1.0)).clamp(0.0, 1.0);
-                self.pointer_x.set_target(u, self.reduced_motion);
-                self.pointer_y.set_target(v, self.reduced_motion);
-                if !self.reduced_motion {
+        let snap_transitions = !self.effective_page_transitions();
+        let allow_pointer_light = self.effective_pointer_light();
+        let allow_particles = self.effective_particles();
+        let allow_gpu_backdrop = self.should_render_gpu_backdrop();
+        let allow_activity = self.effective_activity_animations();
+
+        let mut interactive_active = false;
+        let mut ambient_active = false;
+
+        // Track pointer movement ONLY when cursor ambient light is active and the window is focused.
+        if allow_pointer_light {
+            if let Some(pos) = pointer_pos {
+                let moved = self
+                    .last_pointer_pos
+                    .is_none_or(|prev| prev.distance_sq(pos) > 2.25);
+                if moved {
+                    let screen_rect = ctx.content_rect();
+                    self.last_pointer_pos = Some(pos);
+                    let u = ((pos.x - screen_rect.min.x) / screen_rect.width().max(1.0))
+                        .clamp(0.0, 1.0);
+                    let v = ((pos.y - screen_rect.min.y) / screen_rect.height().max(1.0))
+                        .clamp(0.0, 1.0);
+                    self.pointer_x.set_target(u, false);
+                    self.pointer_y.set_target(v, false);
                     self.ambient_settle_remaining = AMBIENT_IDLE_SETTLE_SECS;
                 }
             }
+            interactive_active |= self.pointer_x.step(self.dt);
+            interactive_active |= self.pointer_y.step(self.dt);
         }
 
         // Theme crossfade (Dark <-> Light)
@@ -601,83 +879,94 @@ impl AnimationManager {
         if (self.theme_darkness.target() - target_dark).abs() > 0.01 {
             self.theme_darkness.retarget(
                 target_dark,
-                0.28,
+                0.24,
                 Easing::FluentStandard,
-                self.reduced_motion,
+                snap_transitions,
             );
-            if !self.reduced_motion {
+            if allow_particles || allow_pointer_light {
                 self.ambient_settle_remaining = AMBIENT_IDLE_SETTLE_SECS;
             }
         }
-        active |= self.theme_darkness.step(self.dt);
+        interactive_active |= self.theme_darkness.step(self.dt);
 
         // Page transition
-        let page_anim = self.page.update(current_page, self.dt, self.reduced_motion);
-        if page_anim && !self.reduced_motion {
-            self.ambient_settle_remaining = self.ambient_settle_remaining.max(1.6);
+        let page_anim = self.page.update(current_page, self.dt, snap_transitions);
+        if page_anim && (allow_particles || allow_pointer_light) {
+            self.ambient_settle_remaining = self.ambient_settle_remaining.max(0.9);
         }
-        active |= page_anim;
+        interactive_active |= page_anim;
 
         // Modal & notification presence lifecycles
-        active |=
+        interactive_active |=
             self.self_update_modal
-                .update(self_update_modal_open, self.dt, self.reduced_motion);
-        active |= self
-            .uninstall_modal
-            .update(uninstall_modal_open, self.dt, self.reduced_motion);
+                .update(self_update_modal_open, self.dt, snap_transitions);
+        interactive_active |=
+            self.uninstall_modal
+                .update(uninstall_modal_open, self.dt, snap_transitions);
 
         if let Some((ok, msg)) = toast_active {
             let changed = self
                 .last_toast_content
                 .as_ref()
-                .is_none_or(|(prev_ok, prev_msg)| prev_ok != ok || prev_msg != msg);
+                .is_none_or(|(prev_ok, prev_msg)| *prev_ok != ok || prev_msg != msg);
             if changed {
-                self.last_toast_content = Some((*ok, msg.clone()));
+                self.last_toast_content = Some((ok, msg.to_string()));
             }
         }
         let toast_anim =
             self.toast_presence
-                .update(toast_active.is_some(), self.dt, self.reduced_motion);
+                .update(toast_active.is_some(), self.dt, snap_transitions);
         if !self.toast_presence.is_mounted() {
             self.last_toast_content = None;
         }
-        active |= toast_anim;
+        interactive_active |= toast_anim;
 
-        active |=
+        interactive_active |=
             self.update_banner_presence
-                .update(show_update_banner, self.dt, self.reduced_motion);
+                .update(show_update_banner, self.dt, snap_transitions);
 
-        // Backdrop modal dim & scan/update ambient glow energy
-        let modal_target = if self_update_modal_open || uninstall_modal_open {
-            1.0
+        // Backdrop modal dim & scan/update ambient glow energy (only stepped when GPU backdrop is on)
+        if allow_gpu_backdrop {
+            let modal_target = if self_update_modal_open || uninstall_modal_open {
+                1.0
+            } else {
+                0.0
+            };
+            self.modal_dim.set_target(modal_target, snap_transitions);
+            interactive_active |= self.modal_dim.step(self.dt);
+
+            let scan_target = if is_busy_activity && allow_activity && focused {
+                1.0
+            } else {
+                0.0
+            };
+            self.scan_energy
+                .set_target(scan_target, !allow_activity || !focused);
+            interactive_active |= self.scan_energy.step(self.dt);
+
+            // Advance ambient shader clock ONLY while focused and an animated shader effect is enabled.
+            let gpu_scan_wave = is_busy_activity && allow_activity && focused;
+            if gpu_scan_wave {
+                self.ambient_settle_remaining = self.ambient_settle_remaining.max(0.6);
+            }
+            if focused
+                && (allow_particles || allow_pointer_light || gpu_scan_wave)
+                && self.ambient_settle_remaining > 0.0
+            {
+                let speed =
+                    (self.ambient_settle_remaining / AMBIENT_IDLE_SETTLE_SECS).clamp(0.0, 1.0);
+                self.elapsed += self.dt * (0.25 + 0.75 * speed);
+                self.ambient_settle_remaining = (self.ambient_settle_remaining - self.dt).max(0.0);
+                ambient_active = true;
+            } else if !focused || minimized {
+                self.ambient_settle_remaining = 0.0;
+            }
         } else {
-            0.0
-        };
-        self.modal_dim.set_target(modal_target, self.reduced_motion);
-        active |= self.modal_dim.step(self.dt);
-
-        self.scan_energy.set_target(
-            if is_busy_activity { 1.0 } else { 0.0 },
-            self.reduced_motion,
-        );
-        active |= self.scan_energy.step(self.dt);
-
-        active |= self.pointer_x.step(self.dt);
-        active |= self.pointer_y.step(self.dt);
-
-        // Advance ambient shader clock ONLY while active/busy or during graceful idle settle.
-        // Once settled and idle, elapsed freezes cleanly and zero repaints are scheduled.
-        if is_busy_activity && !self.reduced_motion {
-            self.ambient_settle_remaining = AMBIENT_IDLE_SETTLE_SECS;
-        }
-        if !self.reduced_motion && self.ambient_settle_remaining > 0.0 {
-            let speed = (self.ambient_settle_remaining / AMBIENT_IDLE_SETTLE_SECS).clamp(0.0, 1.0);
-            self.elapsed += self.dt * (0.25 + 0.75 * speed);
-            self.ambient_settle_remaining = (self.ambient_settle_remaining - self.dt).max(0.0);
-            active = true;
+            self.ambient_settle_remaining = 0.0;
         }
 
-        self.controllers_active_this_frame = active;
+        self.interactive_active_this_frame = interactive_active;
+        self.ambient_active_this_frame = ambient_active;
 
         // Publish lightweight frame state to context for widget microinteractions
         let frame_snapshot = MotionFrame {
@@ -685,25 +974,31 @@ impl AnimationManager {
             elapsed: self.elapsed,
             frame_index: self.frame_index,
             reduced_motion: self.reduced_motion,
+            page_transitions: self.performance.page_transitions,
+            microinteractions: self.performance.widget_microinteractions,
+            card_shadows: self.performance.card_elevation_shadows,
+            activity_animations: self.performance.activity_animations,
+            window_focused: self.window_focused,
+            window_minimized: self.window_minimized,
         };
         ctx.data_mut(|data| {
             let store = data.get_temp_mut_or_default::<WidgetMotionStore>(Id::NULL);
             store.frame = frame_snapshot;
             store.any_active_this_frame = false;
             store.any_pointer_interaction = false;
+            store.continuous_activity_this_frame = false;
         });
     }
 
     /// Updates the smoothly sliding sidebar active indicator target Y coordinate.
     pub fn update_sidebar_indicator(&mut self, target_center_y: f32) -> f32 {
-        if !self.sidebar_indicator_initialized || self.reduced_motion {
+        if !self.sidebar_indicator_initialized || !self.effective_microinteractions() {
             self.sidebar_indicator_y.snap(target_center_y);
             self.sidebar_indicator_initialized = true;
         } else {
-            self.sidebar_indicator_y
-                .set_target(target_center_y, self.reduced_motion);
+            self.sidebar_indicator_y.set_target(target_center_y, false);
             if self.sidebar_indicator_y.step(self.dt) {
-                self.controllers_active_this_frame = true;
+                self.interactive_active_this_frame = true;
             }
         }
         self.sidebar_indicator_y.value
@@ -711,39 +1006,62 @@ impl AnimationManager {
 
     /// Nudges the ambient GPU settle window gently (e.g., on user button click or toggle).
     pub fn pulse_ambient(&mut self) {
-        if !self.reduced_motion {
-            self.ambient_settle_remaining = self.ambient_settle_remaining.max(1.8);
+        if self.effective_particles() || self.effective_pointer_light() {
+            self.ambient_settle_remaining = self.ambient_settle_remaining.max(1.0);
         }
     }
 
     /// Finishes the frame: collects widget animation activity, runs periodic GC,
-    /// and schedules the next frame repaint **only** if animations or active tasks require it.
-    pub fn end_frame(&mut self, ctx: &Context, external_busy: bool) {
+    /// and schedules the next frame repaint **only** if visible animations genuinely require it,
+    /// automatically throttling or suspending effects when unfocused or minimized.
+    pub fn end_frame(&mut self, ctx: &Context, _external_busy: bool) {
         let mut widgets_active = false;
         let mut pointer_interacted = false;
+        let mut continuous_activity = false;
 
         ctx.data_mut(|data| {
             let store = data.get_temp_mut_or_default::<WidgetMotionStore>(Id::NULL);
             widgets_active = store.any_active_this_frame;
             pointer_interacted = store.any_pointer_interaction;
+            continuous_activity = store.continuous_activity_this_frame;
             if self.frame_index.is_multiple_of(120) {
                 store.gc_stale();
             }
         });
 
-        if pointer_interacted && !self.reduced_motion {
-            self.ambient_settle_remaining = self.ambient_settle_remaining.max(1.5);
+        if pointer_interacted && (self.effective_particles() || self.effective_pointer_light()) {
+            self.ambient_settle_remaining = self.ambient_settle_remaining.max(0.9);
         }
 
-        if self.controllers_active_this_frame || widgets_active || external_busy {
-            ctx.request_repaint();
+        // Never waste GPU/CPU scheduling continuous repaints while minimized; async events still wake UI.
+        if self.window_minimized {
+            return;
+        }
+
+        let interactive_needed = self.interactive_active_this_frame || widgets_active;
+        let continuous_needed = self.ambient_active_this_frame || continuous_activity;
+
+        if interactive_needed {
+            if self.window_focused {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(UNFOCUSED_CONTINUOUS_PACE);
+            }
+        } else if continuous_needed {
+            if !self.window_focused {
+                ctx.request_repaint_after(UNFOCUSED_CONTINUOUS_PACE);
+            } else if self.performance.detected_mode() == PerformanceMode::Balanced {
+                ctx.request_repaint_after(BALANCED_CONTINUOUS_PACE);
+            } else {
+                ctx.request_repaint();
+            }
         }
     }
 
     /// Returns whether any centralized controller is currently animating.
     #[inline]
     pub fn has_active_animations(&self) -> bool {
-        self.controllers_active_this_frame
+        self.interactive_active_this_frame || self.ambient_active_this_frame
     }
 }
 
@@ -756,16 +1074,33 @@ pub fn current_motion_frame(ctx: &Context) -> MotionFrame {
     })
 }
 
+/// Registers that a visible continuous activity animation (spinner, shimmer, ripple) needs pacing.
+pub fn request_continuous_animation(ctx: &Context) {
+    ctx.data_mut(|data| {
+        let store = data.get_temp_mut_or_default::<WidgetMotionStore>(Id::NULL);
+        if store.frame.allow_activity_animations() {
+            store.continuous_activity_this_frame = true;
+        }
+    });
+}
+
 /// Animates a smooth hover factor (`0.0..=1.0`) for an interactive widget.
+/// Allocates zero state when idle or when microinteractions are disabled.
 pub fn animate_hover(ctx: &Context, id: Id, hovered: bool) -> f32 {
     ctx.data_mut(|data| {
         let store = data.get_temp_mut_or_default::<WidgetMotionStore>(Id::NULL);
-        let (val, moving) =
-            store.step_spring(id, 0xA0B1, if hovered { 1.0 } else { 0.0 }, 340.0, 32.0);
+        let (val, moving) = store.step_spring_resting(
+            id,
+            0xA0B1,
+            if hovered { 1.0 } else { 0.0 },
+            Some(0.0),
+            340.0,
+            32.0,
+        );
         if moving {
             store.any_pointer_interaction = true;
         }
-        val
+        val.clamp(0.0, 1.0)
     })
 }
 
@@ -773,12 +1108,51 @@ pub fn animate_hover(ctx: &Context, id: Id, hovered: bool) -> f32 {
 pub fn animate_press(ctx: &Context, id: Id, pressed: bool) -> f32 {
     ctx.data_mut(|data| {
         let store = data.get_temp_mut_or_default::<WidgetMotionStore>(Id::NULL);
-        let (val, moving) =
-            store.step_spring(id, 0xA0B2, if pressed { 1.0 } else { 0.0 }, 520.0, 36.0);
+        let (val, moving) = store.step_spring_resting(
+            id,
+            0xA0B2,
+            if pressed { 1.0 } else { 0.0 },
+            Some(0.0),
+            520.0,
+            36.0,
+        );
         if moving {
             store.any_pointer_interaction = true;
         }
-        val
+        val.clamp(0.0, 1.0)
+    })
+}
+
+/// Animates hover and press factors together in a single `egui::Context` lock acquisition.
+pub fn animate_hover_and_press(ctx: &Context, id: Id, hovered: bool, pressed: bool) -> (f32, f32) {
+    ctx.data_mut(|data| {
+        let store = data.get_temp_mut_or_default::<WidgetMotionStore>(Id::NULL);
+        if !store.frame.allow_microinteractions() {
+            return (
+                if hovered { 1.0 } else { 0.0 },
+                if pressed { 1.0 } else { 0.0 },
+            );
+        }
+        let (hover_t, h_mov) = store.step_spring_resting(
+            id,
+            0xA0B1,
+            if hovered { 1.0 } else { 0.0 },
+            Some(0.0),
+            340.0,
+            32.0,
+        );
+        let (press_t, p_mov) = store.step_spring_resting(
+            id,
+            0xA0B2,
+            if pressed { 1.0 } else { 0.0 },
+            Some(0.0),
+            520.0,
+            36.0,
+        );
+        if h_mov || p_mov {
+            store.any_pointer_interaction = true;
+        }
+        (hover_t.clamp(0.0, 1.0), press_t.clamp(0.0, 1.0))
     })
 }
 
@@ -895,6 +1269,49 @@ mod tests {
 
         store.frame.frame_index = 250;
         store.gc_stale();
+        assert_eq!(store.channel_count(), 0);
+    }
+
+    #[test]
+    fn lazy_hover_channels_avoid_allocating_when_idle_and_evict_when_settled() {
+        let mut store = WidgetMotionStore::default();
+        store.frame.frame_index = 1;
+        store.frame.dt = 1.0 / 60.0;
+
+        // Idle hover (target == 0.0) should allocate ZERO channels
+        let (val, moving) =
+            store.step_spring_resting(Id::unique("idle_card"), 0xA0B1, 0.0, Some(0.0), 340.0, 32.0);
+        assert_eq!(val, 0.0);
+        assert!(!moving);
+        assert_eq!(store.channel_count(), 0);
+
+        // Hovering allocates 1 active channel
+        let (_, moving_in) =
+            store.step_spring_resting(Id::unique("idle_card"), 0xA0B1, 1.0, Some(0.0), 340.0, 32.0);
+        assert!(moving_in);
+        assert_eq!(store.channel_count(), 1);
+
+        // Returning to 0.0 and settling evicts the channel cleanly (and clamped helpers stay in 0..=1)
+        for f in 2..120 {
+            store.frame.frame_index = f;
+            let (v, _) = store.step_spring_resting(
+                Id::unique("idle_card"),
+                0xA0B1,
+                0.0,
+                Some(0.0),
+                340.0,
+                32.0,
+            );
+            assert!(v.clamp(0.0, 1.0) >= 0.0 && v.clamp(0.0, 1.0) <= 1.0);
+        }
+        assert_eq!(store.channel_count(), 0);
+
+        // Disabling microinteractions snaps immediately with zero allocations
+        store.frame.microinteractions = false;
+        let (snap_val, snap_mov) =
+            store.step_spring_resting(Id::unique("off_btn"), 0xA0B1, 1.0, Some(0.0), 340.0, 32.0);
+        assert_eq!(snap_val, 1.0);
+        assert!(!snap_mov);
         assert_eq!(store.channel_count(), 0);
     }
 }

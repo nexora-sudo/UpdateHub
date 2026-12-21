@@ -1,17 +1,24 @@
-//! Persistent Settings view covering Theme, Language, Auto-check, Windows Startup,
+//! Persistent Settings view covering Theme, Language, Performance, Auto-check, Windows Startup,
 //! Notifications, Batch Concurrency, Logs, Storage Directory, and Custom HTTPS Sources.
 
-use crate::core::models::{AppSettings, CustomSourceConfig, ThemeMode};
+use crate::core::models::{
+    AppSettings, CustomSourceConfig, PerformanceImpact, PerformanceMode, PerformanceSettings,
+    ThemeMode,
+};
 use crate::self_update::{SelfUpdateChannel, validate_github_repo_localized};
+use crate::ui::components::badges::pill_badge;
 use crate::ui::components::cards::{alert_banner, card_frame, page_header};
 use crate::ui::components::controls::{
     animated_tab_pill, danger_button, primary_button, secondary_button, toggle_switch,
 };
-use crate::ui::icons::Icon;
+use crate::ui::icons::{Icon, paint_icon};
+use crate::ui::motion::{animate_hover_and_press, lerp_color};
 use crate::ui::theme::Palette;
 use crate::utils::i18n::{I18n, Language};
 use crate::utils::security::validate_https_url;
-use egui::{ComboBox, RichText, ScrollArea, TextEdit, Ui};
+use egui::{
+    ComboBox, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, vec2,
+};
 use std::path::PathBuf;
 
 /// Local editable form state for the Settings screen.
@@ -28,12 +35,15 @@ pub struct SettingsViewState {
 #[derive(Default)]
 pub struct SettingsActions {
     pub save_settings: Option<AppSettings>,
+    /// When true, persists immediately without injecting a top-of-page banner that shifts scroll position.
+    pub silent_save_feedback: bool,
     pub test_notification: bool,
     pub open_logs_folder: bool,
     pub change_storage_dir: Option<PathBuf>,
     pub check_self_update: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show_settings(
     ui: &mut Ui,
     palette: Palette,
@@ -42,6 +52,7 @@ pub fn show_settings(
     saved: &AppSettings,
     state: &mut SettingsViewState,
     self_update_busy: bool,
+    os_reduced_motion: bool,
 ) -> SettingsActions {
     let mut actions = SettingsActions::default();
     let is_dirty = draft != saved;
@@ -130,7 +141,21 @@ pub fn show_settings(
 
             ui.add_space(14.0);
 
-            // 2. Automatic Checks & Windows Startup
+            // 2. Performance (v1.2.0 Experimental resource controls & presets)
+            if show_performance_section(
+                ui,
+                palette,
+                i18n,
+                &mut draft.performance,
+                os_reduced_motion,
+            ) {
+                actions.save_settings = Some(draft.clone());
+                actions.silent_save_feedback = true;
+            }
+
+            ui.add_space(14.0);
+
+            // 3. Automatic Checks & Windows Startup
             settings_section(ui, palette, i18n.sec_automation(), |ui| {
                 setting_row(ui, palette, i18n.lbl_auto_check(), None, |ui| {
                     if toggle_switch(ui, palette, &mut draft.auto_check_enabled).changed() {
@@ -566,4 +591,398 @@ fn setting_row(
 
 fn segment_button(ui: &mut Ui, palette: Palette, label: &str, active: bool) -> bool {
     animated_tab_pill(ui, palette, label, active, 28.0)
+}
+
+/// Renders the dedicated **Performance** section allowing users to pick a preset
+/// (`Full` / `Balanced` / `Performance`) or individually toggle heavy v1.2.0 features.
+fn show_performance_section(
+    ui: &mut Ui,
+    palette: Palette,
+    i18n: I18n,
+    perf: &mut PerformanceSettings,
+    os_reduced_motion: bool,
+) -> bool {
+    let mut changed = false;
+    let active_mode = perf.detected_mode();
+
+    card_frame(palette).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            // Header: icon + title on left, subtle active mode badge on right
+            egui::Sides::new().shrink_left().spacing(12.0).show(
+                ui,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(vec2(17.0, 17.0), Sense::hover());
+                        paint_icon(ui.painter(), icon_rect, Icon::Gauge, palette.accent);
+                        ui.label(
+                            RichText::new(i18n.sec_performance())
+                                .size(15.5)
+                                .strong()
+                                .color(palette.text_primary),
+                        );
+                    });
+                },
+                |ui| {
+                    let (fg, bg) = match active_mode {
+                        PerformanceMode::Full => (palette.accent, palette.accent_subtle),
+                        PerformanceMode::Balanced | PerformanceMode::Performance => {
+                            (palette.success, palette.success_subtle)
+                        }
+                        PerformanceMode::Custom => (palette.warning, palette.warning_subtle),
+                    };
+                    let badge_label =
+                        format!("{}: {}", i18n.perf_mode_label(), active_mode.label(i18n));
+                    pill_badge(ui, &badge_label, fg, bg);
+                },
+            );
+
+            ui.add(
+                egui::Label::new(
+                    RichText::new(i18n.sec_performance_subtitle())
+                        .size(12.0)
+                        .color(palette.text_secondary),
+                )
+                .wrap(),
+            );
+        });
+
+        ui.add_space(10.0);
+
+        // Three equal-width selectable preset cards: Completo | Equilibrado | Desempenho
+        let presets = [
+            (
+                PerformanceMode::Full,
+                i18n.perf_mode_full(),
+                i18n.perf_mode_full_desc(),
+            ),
+            (
+                PerformanceMode::Balanced,
+                i18n.perf_mode_balanced(),
+                i18n.perf_mode_balanced_desc(),
+            ),
+            (
+                PerformanceMode::Performance,
+                i18n.perf_mode_performance(),
+                i18n.perf_mode_performance_desc(),
+            ),
+        ];
+
+        ui.columns(3, |columns| {
+            for (col_ui, (mode, title, desc)) in columns.iter_mut().zip(presets.iter()) {
+                let selected = active_mode == *mode;
+                if performance_preset_card(col_ui, palette, title, desc, selected) {
+                    *perf = PerformanceSettings::from_mode(*mode);
+                    changed = true;
+                }
+            }
+        });
+
+        if os_reduced_motion {
+            ui.add_space(8.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(i18n.perf_os_reduced_motion_note())
+                        .size(11.5)
+                        .color(palette.warning),
+                )
+                .wrap(),
+            );
+        }
+
+        ui.add_space(10.0);
+        ui.painter().hline(
+            ui.available_rect_before_wrap().x_range(),
+            ui.cursor().top(),
+            Stroke::new(1.0, palette.divider),
+        );
+        ui.add_space(8.0);
+
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.label(
+                RichText::new(i18n.perf_features_heading())
+                    .size(11.0)
+                    .strong()
+                    .color(palette.text_muted),
+            );
+            ui.add_space(4.0);
+
+            // 1. GPU Ambient Backdrop (WGSL)
+            if performance_feature_row(
+                ui,
+                palette,
+                i18n,
+                i18n.perf_feat_gpu_backdrop(),
+                i18n.perf_feat_gpu_backdrop_desc(),
+                PerformanceImpact::High,
+                &mut perf.gpu_backdrop,
+                true,
+                None,
+            ) {
+                changed = true;
+            }
+
+            perf_row_divider(ui, palette);
+
+            // 2. GPU Background Particles (depends on GPU Backdrop)
+            let gpu_on = perf.gpu_backdrop;
+            let gpu_req_hint = (!gpu_on).then(|| i18n.perf_requires_gpu_backdrop());
+            if performance_feature_row(
+                ui,
+                palette,
+                i18n,
+                i18n.perf_feat_particles(),
+                i18n.perf_feat_particles_desc(),
+                PerformanceImpact::High,
+                &mut perf.background_particles,
+                gpu_on,
+                gpu_req_hint,
+            ) {
+                changed = true;
+            }
+
+            perf_row_divider(ui, palette);
+
+            // 3. Pointer Ambient Glow (depends on GPU Backdrop)
+            if performance_feature_row(
+                ui,
+                palette,
+                i18n,
+                i18n.perf_feat_pointer_light(),
+                i18n.perf_feat_pointer_light_desc(),
+                PerformanceImpact::Medium,
+                &mut perf.pointer_ambient_light,
+                gpu_on,
+                gpu_req_hint,
+            ) {
+                changed = true;
+            }
+
+            perf_row_divider(ui, palette);
+
+            // 4. Page & Modal Transitions (fully independent)
+            if performance_feature_row(
+                ui,
+                palette,
+                i18n,
+                i18n.perf_feat_page_transitions(),
+                i18n.perf_feat_page_transitions_desc(),
+                PerformanceImpact::Medium,
+                &mut perf.page_transitions,
+                true,
+                None,
+            ) {
+                changed = true;
+            }
+
+            perf_row_divider(ui, palette);
+
+            // 5. Spring Microinteractions (fully independent)
+            if performance_feature_row(
+                ui,
+                palette,
+                i18n,
+                i18n.perf_feat_microinteractions(),
+                i18n.perf_feat_microinteractions_desc(),
+                PerformanceImpact::Medium,
+                &mut perf.widget_microinteractions,
+                true,
+                None,
+            ) {
+                changed = true;
+            }
+
+            perf_row_divider(ui, palette);
+
+            // 6. Dynamic Card Shadows & Hover Elevation (fully independent)
+            if performance_feature_row(
+                ui,
+                palette,
+                i18n,
+                i18n.perf_feat_card_shadows(),
+                i18n.perf_feat_card_shadows_desc(),
+                PerformanceImpact::Low,
+                &mut perf.card_elevation_shadows,
+                true,
+                None,
+            ) {
+                changed = true;
+            }
+
+            perf_row_divider(ui, palette);
+
+            // 7. Continuous Activity Animations (fully independent)
+            if performance_feature_row(
+                ui,
+                palette,
+                i18n,
+                i18n.perf_feat_activity_animations(),
+                i18n.perf_feat_activity_animations_desc(),
+                PerformanceImpact::Medium,
+                &mut perf.activity_animations,
+                true,
+                None,
+            ) {
+                changed = true;
+            }
+        });
+    });
+
+    changed
+}
+
+fn performance_preset_card(
+    ui: &mut Ui,
+    palette: Palette,
+    title: &str,
+    description: &str,
+    selected: bool,
+) -> bool {
+    let card_id = ui.make_persistent_id(("perf_preset", title));
+    let prev_rect = ui.ctx().data(|d| d.get_temp::<egui::Rect>(card_id));
+    let hovered = prev_rect.is_some_and(|r| ui.rect_contains_pointer(r));
+    let (hover_t, _) = animate_hover_and_press(ui.ctx(), card_id, hovered, false);
+
+    let bg = if selected {
+        palette.accent_subtle
+    } else {
+        lerp_color(palette.bg_input, palette.bg_elevated, hover_t)
+    };
+    let border = if selected {
+        palette.accent
+    } else {
+        lerp_color(palette.border, palette.accent.gamma_multiply(0.55), hover_t)
+    };
+    let stroke_w = if selected { 1.4 } else { 1.0 };
+
+    let resp = Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(stroke_w, border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 5.0;
+            ui.set_width(ui.available_width());
+            ui.set_min_height(48.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                let (dot_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::empty());
+                let c = dot_rect.center();
+                if selected {
+                    ui.painter().circle_filled(c, 5.2, palette.accent);
+                    ui.painter().circle_filled(c, 2.2, palette.accent_text);
+                } else {
+                    ui.painter()
+                        .circle_stroke(c, 4.8, Stroke::new(1.3, palette.text_muted));
+                }
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .size(13.5)
+                            .strong()
+                            .color(palette.text_primary),
+                    )
+                    .selectable(false),
+                );
+            });
+            ui.add(
+                egui::Label::new(
+                    RichText::new(description)
+                        .size(11.5)
+                        .color(palette.text_secondary),
+                )
+                .wrap()
+                .selectable(false),
+            );
+        });
+
+    let interact = ui.interact(resp.response.rect, card_id, Sense::click());
+    if prev_rect != Some(resp.response.rect) {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(card_id, resp.response.rect));
+    }
+    if interact.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    interact.clicked()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn performance_feature_row(
+    ui: &mut Ui,
+    palette: Palette,
+    i18n: I18n,
+    name: &str,
+    description: &str,
+    impact: PerformanceImpact,
+    value: &mut bool,
+    enabled: bool,
+    dependency_note: Option<&str>,
+) -> bool {
+    let mut changed = false;
+    let (impact_fg, impact_bg) = match impact {
+        PerformanceImpact::High => (palette.warning, palette.warning_subtle),
+        PerformanceImpact::Medium => (palette.accent, palette.accent_subtle),
+        PerformanceImpact::Low => (palette.success, palette.success_subtle),
+    };
+
+    ui.add_enabled_ui(enabled, |ui| {
+        egui::Sides::new().shrink_left().spacing(16.0).show(
+            ui,
+            |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(name)
+                                .size(13.5)
+                                .strong()
+                                .color(palette.text_primary),
+                        )
+                        .wrap(),
+                    );
+                    let desc_text = if let Some(note) = dependency_note {
+                        format!("{description} ({note})")
+                    } else {
+                        description.to_string()
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(desc_text)
+                                .size(11.5)
+                                .color(palette.text_muted),
+                        )
+                        .wrap(),
+                    );
+                });
+            },
+            |ui| {
+                // RTL inside Sides right slot: toggle switch farthest right, impact badge to its left.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if toggle_switch(ui, palette, value).changed() {
+                        changed = true;
+                    }
+                    pill_badge(ui, impact.label(i18n), impact_fg, impact_bg);
+                });
+            },
+        );
+    });
+
+    changed
+}
+
+fn perf_row_divider(ui: &mut Ui, palette: Palette) {
+    ui.add_space(4.0);
+    ui.painter().hline(
+        ui.available_rect_before_wrap().x_range(),
+        ui.cursor().top(),
+        Stroke::new(1.0, palette.divider),
+    );
+    ui.add_space(4.0);
 }

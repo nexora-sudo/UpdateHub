@@ -402,6 +402,27 @@ impl Database {
         if let Some(v) = map.get("language") {
             settings.language = Language::from_code(v);
         }
+        if let Some(v) = map.get("perf_gpu_backdrop") {
+            settings.performance.gpu_backdrop = v == "true";
+        }
+        if let Some(v) = map.get("perf_background_particles") {
+            settings.performance.background_particles = v == "true";
+        }
+        if let Some(v) = map.get("perf_pointer_ambient_light") {
+            settings.performance.pointer_ambient_light = v == "true";
+        }
+        if let Some(v) = map.get("perf_page_transitions") {
+            settings.performance.page_transitions = v == "true";
+        }
+        if let Some(v) = map.get("perf_widget_microinteractions") {
+            settings.performance.widget_microinteractions = v == "true";
+        }
+        if let Some(v) = map.get("perf_card_elevation_shadows") {
+            settings.performance.card_elevation_shadows = v == "true";
+        }
+        if let Some(v) = map.get("perf_activity_animations") {
+            settings.performance.activity_animations = v == "true";
+        }
         if let Some(v) = map.get("auto_check_enabled") {
             settings.auto_check_enabled = v == "true";
         }
@@ -476,9 +497,37 @@ impl Database {
         let now = Utc::now().to_rfc3339();
 
         let custom_sources_json = serde_json::to_string(&settings.custom_sources)?;
-        let entries: [(&str, String); 16] = [
+        let entries: [(&str, String); 23] = [
             ("theme", settings.theme.as_str().to_string()),
             ("language", settings.language.code().to_string()),
+            (
+                "perf_gpu_backdrop",
+                settings.performance.gpu_backdrop.to_string(),
+            ),
+            (
+                "perf_background_particles",
+                settings.performance.background_particles.to_string(),
+            ),
+            (
+                "perf_pointer_ambient_light",
+                settings.performance.pointer_ambient_light.to_string(),
+            ),
+            (
+                "perf_page_transitions",
+                settings.performance.page_transitions.to_string(),
+            ),
+            (
+                "perf_widget_microinteractions",
+                settings.performance.widget_microinteractions.to_string(),
+            ),
+            (
+                "perf_card_elevation_shadows",
+                settings.performance.card_elevation_shadows.to_string(),
+            ),
+            (
+                "perf_activity_animations",
+                settings.performance.activity_animations.to_string(),
+            ),
             (
                 "auto_check_enabled",
                 settings.auto_check_enabled.to_string(),

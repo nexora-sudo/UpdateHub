@@ -28,12 +28,31 @@ pub enum OutcomeFilter {
     Failed,
 }
 
-#[derive(Default)]
 pub struct HistoryViewState {
     pub tab: HistoryTab,
     pub outcome_filter: OutcomeFilter,
     pub search_query: String,
     pub expanded_entries: HashSet<i64>,
+
+    cached_data_rev: u64,
+    cached_query: String,
+    cached_outcome: OutcomeFilter,
+    cached_filtered_indices: Vec<usize>,
+}
+
+impl Default for HistoryViewState {
+    fn default() -> Self {
+        Self {
+            tab: HistoryTab::default(),
+            outcome_filter: OutcomeFilter::default(),
+            search_query: String::new(),
+            expanded_entries: HashSet::new(),
+            cached_data_rev: u64::MAX,
+            cached_query: String::new(),
+            cached_outcome: OutcomeFilter::default(),
+            cached_filtered_indices: Vec::new(),
+        }
+    }
 }
 
 pub fn show_history(
@@ -43,6 +62,7 @@ pub fn show_history(
     state: &mut HistoryViewState,
     update_history: &[UpdateHistoryEntry],
     scan_history: &[ScanHistoryEntry],
+    data_rev: u64,
 ) {
     page_header(
         ui,
@@ -63,7 +83,9 @@ pub fn show_history(
     );
 
     match state.tab {
-        HistoryTab::Updates => show_update_history_tab(ui, palette, i18n, state, update_history),
+        HistoryTab::Updates => {
+            show_update_history_tab(ui, palette, i18n, state, update_history, data_rev)
+        }
         HistoryTab::Scans => show_scan_history_tab(ui, palette, i18n, scan_history),
     }
 }
@@ -74,6 +96,7 @@ fn show_update_history_tab(
     i18n: I18n,
     state: &mut HistoryViewState,
     entries: &[UpdateHistoryEntry],
+    data_rev: u64,
 ) {
     card_frame(palette).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -118,33 +141,47 @@ fn show_update_history_tab(
 
     ui.add_space(12.0);
 
-    let q = state.search_query.trim().to_lowercase();
-    let filtered: Vec<&UpdateHistoryEntry> = entries
-        .iter()
-        .filter(|e| {
-            match state.outcome_filter {
-                OutcomeFilter::All => {}
-                OutcomeFilter::Success => {
-                    if !matches!(
-                        e.result,
-                        UpdateOutcome::Success | UpdateOutcome::AlreadyUpToDate
-                    ) {
-                        return false;
+    if state.cached_data_rev != data_rev
+        || state.cached_query != state.search_query
+        || state.cached_outcome != state.outcome_filter
+    {
+        let q = state.search_query.trim().to_lowercase();
+        state.cached_filtered_indices = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, e)| {
+                match state.outcome_filter {
+                    OutcomeFilter::All => {}
+                    OutcomeFilter::Success => {
+                        if !matches!(
+                            e.result,
+                            UpdateOutcome::Success | UpdateOutcome::AlreadyUpToDate
+                        ) {
+                            return None;
+                        }
+                    }
+                    OutcomeFilter::Failed => {
+                        if !matches!(e.result, UpdateOutcome::Failed | UpdateOutcome::Cancelled) {
+                            return None;
+                        }
                     }
                 }
-                OutcomeFilter::Failed => {
-                    if !matches!(e.result, UpdateOutcome::Failed | UpdateOutcome::Cancelled) {
-                        return false;
-                    }
+                if !q.is_empty()
+                    && !e.app_name.to_lowercase().contains(&q)
+                    && !e.package_id.to_lowercase().contains(&q)
+                {
+                    return None;
                 }
-            }
-            !(!q.is_empty()
-                && !e.app_name.to_lowercase().contains(&q)
-                && !e.package_id.to_lowercase().contains(&q))
-        })
-        .collect();
+                Some(idx)
+            })
+            .collect();
+        state.cached_data_rev = data_rev;
+        state.cached_query.clear();
+        state.cached_query.push_str(&state.search_query);
+        state.cached_outcome = state.outcome_filter;
+    }
 
-    if filtered.is_empty() {
+    if state.cached_filtered_indices.is_empty() {
         empty_state_card(
             ui,
             palette,
@@ -161,7 +198,8 @@ fn show_update_history_tab(
         .id_salt("update_history_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for entry in filtered {
+            for &idx in &state.cached_filtered_indices {
+                let entry = &entries[idx];
                 interactive_list_card(ui, palette, ("hist_row", entry.id), |ui| {
                     egui::Sides::new().shrink_left().spacing(12.0).show(
                         ui,

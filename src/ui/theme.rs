@@ -106,10 +106,48 @@ impl Palette {
     }
 }
 
-/// Loads native Windows 11 typography (`Segoe UI` + `Cascadia Mono` / `Consolas`)
-/// plus Simplified Chinese CJK fallback (`Microsoft YaHei UI` / `SimHei` / `SimSun`) into egui
-/// with graceful fallback to default fonts.
-pub fn configure_fonts(ctx: &egui::Context) {
+/// Loads native Windows 11 proportional and monospace typography (`Segoe UI` + `Cascadia Mono`/`Consolas`).
+/// When `include_cjk` is `false`, skips reading the ~18-22 MB Windows CJK font collection at startup
+/// to minimize RAM usage and boot latency; it can be loaded lazily later via [`load_cjk_font_bytes`]
+/// and [`apply_cjk_font`].
+pub fn configure_fonts(ctx: &egui::Context, include_cjk: bool) -> bool {
+    let (mut fonts, prop_loaded, mono_loaded) = build_base_fonts();
+    let mut cjk_loaded = false;
+    if include_cjk && let Some((bytes, face_index)) = load_cjk_font_bytes() {
+        attach_cjk_font(&mut fonts, bytes, face_index, prop_loaded, mono_loaded);
+        cjk_loaded = true;
+    }
+    ctx.set_fonts(fonts);
+    cjk_loaded
+}
+
+/// Reads the first available Windows Simplified Chinese CJK font file from disk.
+/// Designed to run off the UI thread when CJK support is needed lazily.
+pub fn load_cjk_font_bytes() -> Option<(Vec<u8>, u32)> {
+    // `msyh.ttc` index 1 is Microsoft YaHei UI (Windows 10/11 Fluent UI CJK font).
+    let cjk_candidates: [(&str, u32); 5] = [
+        ("C:\\Windows\\Fonts\\msyh.ttc", 1),
+        ("C:\\Windows\\Fonts\\msyh.ttc", 0),
+        ("C:\\Windows\\Fonts\\simhei.ttf", 0),
+        ("C:\\Windows\\Fonts\\Deng.ttf", 0),
+        ("C:\\Windows\\Fonts\\simsun.ttc", 0),
+    ];
+    for (path, face_index) in cjk_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            return Some((bytes, face_index));
+        }
+    }
+    None
+}
+
+/// Installs pre-loaded CJK font bytes into `egui::Context` alongside the base Fluent fonts.
+pub fn apply_cjk_font(ctx: &egui::Context, bytes: Vec<u8>, face_index: u32) {
+    let (mut fonts, prop_loaded, mono_loaded) = build_base_fonts();
+    attach_cjk_font(&mut fonts, bytes, face_index, prop_loaded, mono_loaded);
+    ctx.set_fonts(fonts);
+}
+
+fn build_base_fonts() -> (FontDefinitions, bool, bool) {
     let mut fonts = FontDefinitions::default();
 
     let mut prop_loaded = false;
@@ -154,36 +192,29 @@ pub fn configure_fonts(ctx: &egui::Context) {
         }
     }
 
-    // Simplified Chinese (CJK) system font fallback so all zh-CN characters render crisply
-    // in both Proportional and Monospace text without missing-glyph boxes.
-    // `msyh.ttc` index 1 is Microsoft YaHei UI (Windows 10/11 Fluent UI CJK font).
-    let cjk_candidates: [(&str, u32); 5] = [
-        ("C:\\Windows\\Fonts\\msyh.ttc", 1),
-        ("C:\\Windows\\Fonts\\msyh.ttc", 0),
-        ("C:\\Windows\\Fonts\\simhei.ttf", 0),
-        ("C:\\Windows\\Fonts\\Deng.ttf", 0),
-        ("C:\\Windows\\Fonts\\simsun.ttc", 0),
-    ];
-    for (path, face_index) in cjk_candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            let mut font_data = FontData::from_owned(bytes);
-            font_data.index = face_index;
-            fonts
-                .font_data
-                .insert("win_cjk".to_string(), Arc::new(font_data));
+    (fonts, prop_loaded, mono_loaded)
+}
 
-            let prop_family = fonts.families.entry(FontFamily::Proportional).or_default();
-            let prop_pos = usize::from(prop_loaded).min(prop_family.len());
-            prop_family.insert(prop_pos, "win_cjk".to_string());
+fn attach_cjk_font(
+    fonts: &mut FontDefinitions,
+    bytes: Vec<u8>,
+    face_index: u32,
+    prop_loaded: bool,
+    mono_loaded: bool,
+) {
+    let mut font_data = FontData::from_owned(bytes);
+    font_data.index = face_index;
+    fonts
+        .font_data
+        .insert("win_cjk".to_string(), Arc::new(font_data));
 
-            let mono_family = fonts.families.entry(FontFamily::Monospace).or_default();
-            let mono_pos = usize::from(mono_loaded).min(mono_family.len());
-            mono_family.insert(mono_pos, "win_cjk".to_string());
-            break;
-        }
-    }
+    let prop_family = fonts.families.entry(FontFamily::Proportional).or_default();
+    let prop_pos = usize::from(prop_loaded).min(prop_family.len());
+    prop_family.insert(prop_pos, "win_cjk".to_string());
 
-    ctx.set_fonts(fonts);
+    let mono_family = fonts.families.entry(FontFamily::Monospace).or_default();
+    let mono_pos = usize::from(mono_loaded).min(mono_family.len());
+    mono_family.insert(mono_pos, "win_cjk".to_string());
 }
 
 /// Applies the Fluent Design palette, rounded corners, crisp borders, and typographic scale to `egui::Context`.

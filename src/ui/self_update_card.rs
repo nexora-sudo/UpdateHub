@@ -13,7 +13,7 @@ use crate::ui::components::controls::{
 };
 use crate::ui::dashboard::format_local_datetime;
 use crate::ui::icons::{Icon, paint_icon};
-use crate::ui::motion::{PresenceController, scale_around};
+use crate::ui::motion::{PresenceController, current_motion_frame, scale_around};
 use crate::ui::theme::Palette;
 use crate::utils::i18n::I18n;
 use egui::{
@@ -166,19 +166,24 @@ pub fn show_self_update_modal(
 
     let is_experimental_release = release.is_prerelease;
     let modal_width = (screen_rect.width() - 64.0).clamp(380.0, 520.0);
+    let allow_shadows = current_motion_frame(ctx).allow_card_shadows();
 
     let area_resp = Area::new(egui::Id::unique("updatehub_self_update_modal"))
         .order(Order::Foreground)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.multiply_opacity(opacity);
-            let shadow = Shadow {
-                offset: [0, 12],
-                blur: 32,
-                spread: 2,
-                color: Color32::from_black_alpha(
-                    ((if palette.is_dark { 150.0 } else { 55.0 }) * opacity).round() as u8,
-                ),
+            let shadow = if allow_shadows {
+                Shadow {
+                    offset: [0, 12],
+                    blur: 32,
+                    spread: 2,
+                    color: Color32::from_black_alpha(
+                        ((if palette.is_dark { 150.0 } else { 55.0 }) * opacity).round() as u8,
+                    ),
+                }
+            } else {
+                Shadow::NONE
             };
 
             Frame::new()
@@ -277,7 +282,9 @@ pub fn show_self_update_modal(
         presence.scale(0.94),
         vec2(0.0, presence.y_offset(14.0)),
     );
-    ctx.transform_layer_shapes_after_rounding(area_resp.response.layer_id, modal_tf);
+    if modal_tf != egui::emath::TSTransform::IDENTITY {
+        ctx.transform_layer_shapes_after_rounding(area_resp.response.layer_id, modal_tf);
+    }
 
     actions
 }

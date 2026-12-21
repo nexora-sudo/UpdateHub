@@ -2,7 +2,7 @@
 //! section headers, animated list rows, and semantic alert banners.
 
 use crate::ui::icons::{Icon, paint_icon};
-use crate::ui::motion::{animate_hover, lerp_color, scale_around};
+use crate::ui::motion::{animate_hover, current_motion_frame, lerp_color, scale_around};
 use crate::ui::theme::Palette;
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Shadow, Stroke, Ui, vec2};
 
@@ -32,15 +32,30 @@ pub fn interactive_list_card<R>(
     id_salt: impl egui::AsIdSalt,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> R {
+    let motion = current_motion_frame(ui.ctx());
     let card_id = ui.make_persistent_id(id_salt);
     let prev_rect = ui.ctx().data(|d| d.get_temp::<egui::Rect>(card_id));
     let is_hovered =
         prev_rect.is_some_and(|r| ui.rect_contains_pointer(r) && ui.is_rect_visible(r));
-    let hover_t = animate_hover(ui.ctx(), card_id, is_hovered);
+    let hover_t = if motion.allow_microinteractions() {
+        animate_hover(ui.ctx(), card_id, is_hovered)
+    } else if is_hovered {
+        1.0
+    } else {
+        0.0
+    };
 
-    let fill = lerp_color(palette.bg_card, palette.bg_card_hover, hover_t * 0.72);
-    let border = lerp_color(palette.border, palette.accent.gamma_multiply(0.55), hover_t);
-    let shadow = if hover_t > 0.02 {
+    let fill = if hover_t > 0.005 {
+        lerp_color(palette.bg_card, palette.bg_card_hover, hover_t * 0.72)
+    } else {
+        palette.bg_card
+    };
+    let border = if hover_t > 0.005 {
+        lerp_color(palette.border, palette.accent.gamma_multiply(0.55), hover_t)
+    } else {
+        palette.border
+    };
+    let shadow = if motion.allow_card_shadows() && hover_t > 0.02 {
         Shadow {
             offset: [0, (3.0 * hover_t).round() as i8],
             blur: (12.0 * hover_t).round() as u8,
@@ -65,8 +80,10 @@ pub fn interactive_list_card<R>(
         add_contents(ui)
     });
 
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(card_id, inner.response.rect));
+    if prev_rect != Some(inner.response.rect) {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(card_id, inner.response.rect));
+    }
     inner.inner
 }
 
@@ -81,15 +98,33 @@ pub fn kpi_card(
     label: &str,
     value: usize,
 ) {
+    let motion = current_motion_frame(ui.ctx());
+    let allow_shadows = motion.allow_card_shadows();
+    let allow_micro = motion.allow_microinteractions();
+
     let card_id = ui.make_persistent_id(("kpi_card", label));
     let prev_rect = ui.ctx().data(|d| d.get_temp::<egui::Rect>(card_id));
     let is_hovered =
         prev_rect.is_some_and(|r| ui.rect_contains_pointer(r) && ui.is_rect_visible(r));
-    let hover_t = animate_hover(ui.ctx(), card_id, is_hovered);
+    let hover_t = if allow_micro {
+        animate_hover(ui.ctx(), card_id, is_hovered)
+    } else if is_hovered {
+        1.0
+    } else {
+        0.0
+    };
 
-    let fill = lerp_color(palette.bg_card, palette.bg_card_hover, hover_t * 0.75);
-    let border = lerp_color(palette.border, accent.gamma_multiply(0.70), hover_t);
-    let shadow = if hover_t > 0.02 {
+    let fill = if hover_t > 0.005 {
+        lerp_color(palette.bg_card, palette.bg_card_hover, hover_t * 0.75)
+    } else {
+        palette.bg_card
+    };
+    let border = if hover_t > 0.005 {
+        lerp_color(palette.border, accent.gamma_multiply(0.70), hover_t)
+    } else {
+        palette.border
+    };
+    let shadow = if allow_shadows && hover_t > 0.02 {
         Shadow {
             offset: [0, (4.0 * hover_t).round() as i8],
             blur: (16.0 * hover_t).round() as u8,
@@ -102,7 +137,8 @@ pub fn kpi_card(
         Shadow::NONE
     };
 
-    let transform = if let Some(rect) = prev_rect
+    let transform = if allow_shadows
+        && let Some(rect) = prev_rect
         && hover_t > 0.005
     {
         scale_around(
@@ -114,8 +150,7 @@ pub fn kpi_card(
         egui::emath::TSTransform::IDENTITY
     };
 
-    let mut rendered_rect = None;
-    ui.with_visual_transform(transform, |ui| {
+    let paint_kpi = |ui: &mut Ui| -> egui::Rect {
         let resp = Frame::new()
             .fill(fill)
             .stroke(Stroke::new(1.0, border))
@@ -128,8 +163,12 @@ pub fn kpi_card(
                 ui.horizontal_centered(|ui| {
                     let (icon_rect, _) =
                         ui.allocate_exact_size(vec2(42.0, 42.0), egui::Sense::hover());
-                    let badge_bg = lerp_color(accent_subtle, accent.gamma_multiply(0.28), hover_t);
-                    if hover_t > 0.04 {
+                    let badge_bg = if hover_t > 0.005 {
+                        lerp_color(accent_subtle, accent.gamma_multiply(0.28), hover_t)
+                    } else {
+                        accent_subtle
+                    };
+                    if allow_shadows && hover_t > 0.04 {
                         ui.painter().rect_filled(
                             icon_rect.expand(2.0 * hover_t),
                             CornerRadius::same(12),
@@ -138,7 +177,11 @@ pub fn kpi_card(
                     }
                     ui.painter()
                         .rect_filled(icon_rect, CornerRadius::same(10), badge_bg);
-                    let icon_scale = 1.0 + hover_t * 0.08;
+                    let icon_scale = if allow_micro {
+                        1.0 + hover_t * 0.08
+                    } else {
+                        1.0
+                    };
                     let glyph_base = icon_rect.shrink(10.0);
                     let glyph_rect = egui::Rect::from_center_size(
                         glyph_base.center(),
@@ -166,11 +209,21 @@ pub fn kpi_card(
                     });
                 });
             });
-        rendered_rect = Some(resp.response.rect);
-    });
+        resp.response.rect
+    };
 
-    if let Some(rect) = rendered_rect {
-        ui.ctx().data_mut(|d| d.insert_temp(card_id, rect));
+    let rendered_rect = if transform != egui::emath::TSTransform::IDENTITY {
+        let mut out = egui::Rect::NOTHING;
+        ui.with_visual_transform(transform, |ui| {
+            out = paint_kpi(ui);
+        });
+        out
+    } else {
+        paint_kpi(ui)
+    };
+
+    if prev_rect != Some(rendered_rect) {
+        ui.ctx().data_mut(|d| d.insert_temp(card_id, rendered_rect));
     }
 }
 

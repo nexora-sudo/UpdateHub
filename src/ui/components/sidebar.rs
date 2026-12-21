@@ -1,11 +1,12 @@
 //! Fixed Fluent Design sidebar with spring-gliding active indicator pill, smooth hover/press
 //! navigation items, animated status pulse dot, live badges, and quick theme switcher.
 
+use crate::core::models::PerformanceMode;
 use crate::self_update::SelfUpdateChannel;
 use crate::ui::icons::{Icon, paint_icon};
 use crate::ui::motion::{
-    AnimationManager, animate_badge_pop, animate_hover, animate_press, animate_scalar,
-    current_motion_frame, lerp, lerp_color,
+    AnimationManager, animate_badge_pop, animate_hover, animate_hover_and_press, animate_scalar,
+    current_motion_frame, lerp, lerp_color, request_continuous_animation,
 };
 use crate::ui::theme::Palette;
 use crate::utils::i18n::I18n;
@@ -61,6 +62,7 @@ impl NavPage {
 /// Actions returned by the sidebar footer controls.
 pub struct SidebarOutput {
     pub toggle_theme: bool,
+    pub open_performance_settings: bool,
 }
 
 /// Renders the fixed left navigation sidebar with fluid spring-driven active indicator.
@@ -76,19 +78,26 @@ pub fn show_sidebar(
     self_update_channel: SelfUpdateChannel,
     self_update_version: Option<&str>,
     is_scanning: bool,
+    performance_mode: PerformanceMode,
 ) -> SidebarOutput {
     let mut toggle_theme = false;
+    let mut open_performance_settings = false;
+    let allow_micro = motion.effective_microinteractions();
+    let allow_shadows = motion.effective_card_shadows();
 
     // Brand Header
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let (logo_rect, logo_resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
         let logo_hover = animate_hover(ui.ctx(), logo_resp.id, logo_resp.hovered());
-        let logo_draw_rect = egui::Rect::from_center_size(
-            logo_rect.center(),
-            logo_rect.size() * (1.0 + logo_hover * 0.06),
-        );
-        if logo_hover > 0.04 {
+        let logo_scale = if allow_micro {
+            1.0 + logo_hover * 0.06
+        } else {
+            1.0
+        };
+        let logo_draw_rect =
+            egui::Rect::from_center_size(logo_rect.center(), logo_rect.size() * logo_scale);
+        if allow_shadows && logo_hover > 0.04 {
             ui.painter().circle_filled(
                 logo_rect.center(),
                 20.0,
@@ -185,23 +194,29 @@ pub fn show_sidebar(
     // Fluidly gliding Windows 11 active left accent indicator pill with subtle glow
     if let Some(target_rect) = active_item_rect {
         let smooth_y = motion.update_sidebar_indicator(target_rect.center().y);
-        let velocity_stretch = (motion.sidebar_indicator_y.velocity.abs() * 0.008).min(8.0);
+        let velocity_stretch = if allow_micro {
+            (motion.sidebar_indicator_y.velocity.abs() * 0.008).min(8.0)
+        } else {
+            0.0
+        };
         let pill_h = 18.0 + velocity_stretch;
         let pill_rect = egui::Rect::from_center_size(
             pos2(target_rect.left() + 3.0, smooth_y),
             vec2(3.2, pill_h),
         );
-        ui.painter().rect_filled(
-            pill_rect.expand(2.5),
-            CornerRadius::same(4),
-            palette.accent.gamma_multiply(0.24),
-        );
+        if allow_shadows {
+            ui.painter().rect_filled(
+                pill_rect.expand(2.5),
+                CornerRadius::same(4),
+                palette.accent.gamma_multiply(0.24),
+            );
+        }
         ui.painter()
             .rect_filled(pill_rect, CornerRadius::same(2), palette.accent);
     }
 
-    // Bottom-anchored compact UpdateHub Version & Quick Theme Toggle Card
-    let footer_spacer = (ui.available_height() - 102.0).max(12.0);
+    // Bottom-anchored compact UpdateHub Version, Active Performance Mode & Quick Theme Toggle Card
+    let footer_spacer = (ui.available_height() - 134.0).max(12.0);
     ui.add_space(footer_spacer);
     Frame::new()
         .fill(palette.bg_card)
@@ -223,7 +238,7 @@ pub fn show_sidebar(
                 // Concentric breathing ripple when actively scanning
                 if is_scanning {
                     let frame = current_motion_frame(ui.ctx());
-                    if !frame.reduced_motion {
+                    if frame.allow_activity_animations() {
                         let phase = (ui.input(|i| i.time) as f32 * 1.4) % 1.0;
                         let ripple_r = lerp(4.0, 8.5, phase);
                         let ripple_alpha = (1.0 - phase) * 0.45;
@@ -232,7 +247,7 @@ pub fn show_sidebar(
                             ripple_r,
                             Stroke::new(1.4, dot_color.gamma_multiply(ripple_alpha)),
                         );
-                        ui.ctx().request_repaint();
+                        request_continuous_animation(ui.ctx());
                     }
                 }
                 ui.painter()
@@ -259,16 +274,81 @@ pub fn show_sidebar(
                 });
             });
 
-            ui.add_space(8.0);
+            // Discreet active performance mode indicator (clickable shortcut to Settings)
+            ui.add_space(7.0);
+            let (perf_rect, perf_resp) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+            let (perf_hover, _) = animate_hover_and_press(
+                ui.ctx(),
+                perf_resp.id,
+                perf_resp.hovered(),
+                perf_resp.is_pointer_button_down_on(),
+            );
+            let (mode_fg, mode_bg) = match performance_mode {
+                PerformanceMode::Full => (palette.accent, palette.accent_subtle),
+                PerformanceMode::Balanced => (palette.success, palette.success_subtle),
+                PerformanceMode::Performance => (palette.success, palette.success_subtle),
+                PerformanceMode::Custom => (palette.warning, palette.warning_subtle),
+            };
+            let perf_bg = lerp_color(palette.bg_input, palette.bg_elevated, perf_hover);
+            let perf_border = lerp_color(palette.divider, mode_fg.gamma_multiply(0.5), perf_hover);
+            ui.painter().rect(
+                perf_rect,
+                CornerRadius::same(6),
+                perf_bg,
+                Stroke::new(1.0, perf_border),
+                StrokeKind::Inside,
+            );
+            let gauge_rect = egui::Rect::from_center_size(
+                pos2(perf_rect.left() + 14.0, perf_rect.center().y),
+                vec2(12.0, 12.0),
+            );
+            paint_icon(ui.painter(), gauge_rect, Icon::Gauge, mode_fg);
+            ui.painter().text(
+                pos2(perf_rect.left() + 25.0, perf_rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                i18n.perf_mode_label(),
+                egui::FontId::proportional(10.5),
+                palette.text_muted,
+            );
+            let mode_text = performance_mode.label(i18n);
+            let mode_galley = ui.painter().layout_no_wrap(
+                mode_text.to_string(),
+                egui::FontId::proportional(10.0),
+                mode_fg,
+            );
+            let chip_w = mode_galley.size().x + 10.0;
+            let chip_rect = egui::Rect::from_center_size(
+                pos2(perf_rect.right() - chip_w * 0.5 - 4.0, perf_rect.center().y),
+                vec2(chip_w, 16.0),
+            );
+            ui.painter()
+                .rect_filled(chip_rect, CornerRadius::same(8), mode_bg);
+            ui.painter().galley(
+                pos2(
+                    chip_rect.center().x - mode_galley.size().x * 0.5,
+                    chip_rect.center().y - mode_galley.size().y * 0.5,
+                ),
+                mode_galley,
+                mode_fg,
+            );
+            if perf_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if perf_resp.clicked() {
+                open_performance_settings = true;
+            }
+
+            ui.add_space(7.0);
             let (theme_rect, theme_resp) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
-            let theme_hover = animate_hover(ui.ctx(), theme_resp.id, theme_resp.hovered());
-            let theme_press = animate_press(
+            let (theme_hover, theme_press) = animate_hover_and_press(
                 ui.ctx(),
                 theme_resp.id,
+                theme_resp.hovered(),
                 theme_resp.is_pointer_button_down_on(),
             );
-            let draw_rect = if theme_press > 0.01 {
+            let draw_rect = if allow_micro && theme_press > 0.01 {
                 egui::Rect::from_center_size(
                     theme_rect.center(),
                     theme_rect.size() * (1.0 - theme_press * 0.025),
@@ -300,7 +380,11 @@ pub fn show_sidebar(
             } else {
                 i18n.theme_dark()
             };
-            let icon_size = 14.0 * (1.0 + theme_hover * 0.12);
+            let icon_size = if allow_micro {
+                14.0 * (1.0 + theme_hover * 0.12)
+            } else {
+                14.0
+            };
             let icon_rect = egui::Rect::from_center_size(
                 pos2(draw_rect.left() + 18.0, draw_rect.center().y),
                 vec2(icon_size, icon_size),
@@ -324,7 +408,10 @@ pub fn show_sidebar(
             }
         });
 
-    SidebarOutput { toggle_theme }
+    SidebarOutput {
+        toggle_theme,
+        open_performance_settings,
+    }
 }
 
 fn sidebar_nav_item(
@@ -339,6 +426,8 @@ fn sidebar_nav_item(
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
 
     let ctx = ui.ctx();
+    let motion = current_motion_frame(ctx);
+    let allow_micro = motion.allow_microinteractions();
     let sel_t = animate_scalar(
         ctx,
         response.id,
@@ -346,8 +435,12 @@ fn sidebar_nav_item(
         if active { 1.0 } else { 0.0 },
     )
     .clamp(0.0, 1.0);
-    let hover_t = animate_hover(ctx, response.id, response.hovered());
-    let press_t = animate_press(ctx, response.id, response.is_pointer_button_down_on());
+    let (hover_t, press_t) = animate_hover_and_press(
+        ctx,
+        response.id,
+        response.hovered(),
+        response.is_pointer_button_down_on(),
+    );
 
     let hover_fill = lerp_color(
         Color32::TRANSPARENT,
@@ -361,7 +454,7 @@ fn sidebar_nav_item(
         sel_t,
     );
 
-    let draw_rect = if press_t > 0.01 {
+    let draw_rect = if allow_micro && press_t > 0.01 {
         egui::Rect::from_center_size(rect.center(), rect.size() * (1.0 - press_t * 0.018))
     } else {
         rect
@@ -390,8 +483,12 @@ fn sidebar_nav_item(
         hover_t.max(sel_t),
     );
 
-    let icon_nudge_x = hover_t * 1.5;
-    let icon_scale = 1.0 + hover_t * 0.06 - press_t * 0.06;
+    let icon_nudge_x = if allow_micro { hover_t * 1.5 } else { 0.0 };
+    let icon_scale = if allow_micro {
+        1.0 + hover_t * 0.06 - press_t * 0.06
+    } else {
+        1.0
+    };
     let icon_rect = egui::Rect::from_center_size(
         pos2(draw_rect.left() + 24.0 + icon_nudge_x, draw_rect.center().y),
         vec2(17.0 * icon_scale, 17.0 * icon_scale),

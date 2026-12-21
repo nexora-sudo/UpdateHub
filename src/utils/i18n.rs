@@ -425,13 +425,187 @@ impl I18n {
     }
     pub const fn settings_subtitle(&self) -> &'static str {
         self.tr(
-            "Personalize aparência, verificações automáticas, notificações, atualizações em lote e armazenamento.",
-            "Customize appearance, automatic checks, notifications, batch updates, and storage.",
-            "自定义界面外观、自动检查、系统通知、批量更新及数据存储路径。",
+            "Personalize aparência, desempenho, verificações automáticas, notificações, atualizações em lote e armazenamento.",
+            "Customize appearance, performance, automatic checks, notifications, batch updates, and storage.",
+            "自定义界面外观、性能控制、自动检查、系统通知、批量更新及数据存储路径。",
         )
     }
     pub const fn sec_appearance(&self) -> &'static str {
         self.tr("Aparência e Idioma", "Appearance & Language", "外观与语言")
+    }
+    pub const fn sec_performance(&self) -> &'static str {
+        self.tr("Desempenho", "Performance", "性能")
+    }
+    pub const fn sec_performance_subtitle(&self) -> &'static str {
+        self.tr(
+            "Ajuste os recursos visuais e animações da versão 1.2.0 para equilibrar fluidez com menor uso de RAM, CPU e GPU.",
+            "Tune v1.2.0 visual effects and animations to balance fluidity with lower RAM, CPU, and GPU usage.",
+            "调整 1.2.0 版本的视觉效果与动效，在界面流畅度与内存、CPU、GPU 占用之间取得平衡。",
+        )
+    }
+    pub const fn perf_mode_label(&self) -> &'static str {
+        self.tr("Modo", "Mode", "模式")
+    }
+    pub const fn perf_mode_full(&self) -> &'static str {
+        self.tr("Completo", "Full", "完整")
+    }
+    pub const fn perf_mode_full_desc(&self) -> &'static str {
+        self.tr(
+            "Todos os recursos ativados.",
+            "All features enabled.",
+            "启用所有视觉与动效功能。",
+        )
+    }
+    pub const fn perf_mode_balanced(&self) -> &'static str {
+        self.tr("Equilibrado", "Balanced", "均衡")
+    }
+    pub const fn perf_mode_balanced_desc(&self) -> &'static str {
+        self.tr(
+            "Desativa recursos secundários mais pesados.",
+            "Disables heavier secondary effects.",
+            "关闭较重的次要视觉效果。",
+        )
+    }
+    pub const fn perf_mode_performance(&self) -> &'static str {
+        self.tr("Desempenho", "Performance", "性能")
+    }
+    pub const fn perf_mode_performance_desc(&self) -> &'static str {
+        self.tr(
+            "Prioriza fluidez e menor consumo de recursos.",
+            "Prioritizes fluidity and lower resource usage.",
+            "优先保证流畅度与更低资源消耗。",
+        )
+    }
+    pub const fn perf_mode_custom(&self) -> &'static str {
+        self.tr("Personalizado", "Custom", "自定义")
+    }
+    pub const fn perf_features_heading(&self) -> &'static str {
+        self.tr(
+            "RECURSOS DA VERSÃO 1.2.0",
+            "VERSION 1.2.0 FEATURES",
+            "1.2.0 版本功能控制",
+        )
+    }
+    pub const fn perf_impact_high(&self) -> &'static str {
+        self.tr("Impacto: Alto", "Impact: High", "影响：高")
+    }
+    pub const fn perf_impact_medium(&self) -> &'static str {
+        self.tr("Impacto: Médio", "Impact: Medium", "影响：中")
+    }
+    pub const fn perf_impact_low(&self) -> &'static str {
+        self.tr("Impacto: Baixo", "Impact: Low", "影响：低")
+    }
+    pub const fn perf_requires_gpu_backdrop(&self) -> &'static str {
+        self.tr(
+            "Requer o Fundo ambiente GPU ativado.",
+            "Requires GPU Ambient Backdrop enabled.",
+            "需要启用 GPU 环境背景。",
+        )
+    }
+    pub const fn perf_os_reduced_motion_note(&self) -> &'static str {
+        self.tr(
+            "Os efeitos de animação estão desativados no Windows; o movimento permanece reduzido automaticamente.",
+            "Animation effects are disabled in Windows settings; motion remains automatically reduced.",
+            "Windows 系统已关闭动画效果，界面动效将自动保持精简。",
+        )
+    }
+    pub const fn perf_feat_gpu_backdrop(&self) -> &'static str {
+        self.tr(
+            "Fundo ambiente GPU (WGSL)",
+            "GPU Ambient Backdrop (WGSL)",
+            "GPU 环境背景（WGSL）",
+        )
+    }
+    pub const fn perf_feat_gpu_backdrop_desc(&self) -> &'static str {
+        self.tr(
+            "Shader de gradientes atmosféricos e iluminação do painel principal.",
+            "Fullscreen shader with atmospheric gradients and ambient lighting.",
+            "全屏着色器，提供渐变氛围背景与环境光照效果。",
+        )
+    }
+    pub const fn perf_feat_particles(&self) -> &'static str {
+        self.tr(
+            "Partículas de fundo (GPU)",
+            "Background Particles (GPU)",
+            "GPU 背景粒子",
+        )
+    }
+    pub const fn perf_feat_particles_desc(&self) -> &'static str {
+        self.tr(
+            "Camadas procedurais de partículas sutis em movimento no plano de fundo.",
+            "Procedural layers of softly drifting particles across the canvas.",
+            "在背景中渲染柔和漂浮的程序化微光粒子层。",
+        )
+    }
+    pub const fn perf_feat_pointer_light(&self) -> &'static str {
+        self.tr(
+            "Iluminação reativa ao cursor",
+            "Pointer Ambient Glow",
+            "光标跟随环境光",
+        )
+    }
+    pub const fn perf_feat_pointer_light_desc(&self) -> &'static str {
+        self.tr(
+            "Halo luminoso suave que acompanha o ponteiro do mouse pela janela.",
+            "Soft ambient light halo smoothly tracking the mouse cursor.",
+            "随鼠标指针在窗口中平滑移动的柔和环境光晕。",
+        )
+    }
+    pub const fn perf_feat_page_transitions(&self) -> &'static str {
+        self.tr(
+            "Transições de página e modais",
+            "Page & Modal Transitions",
+            "页面与弹窗过渡动画",
+        )
+    }
+    pub const fn perf_feat_page_transitions_desc(&self) -> &'static str {
+        self.tr(
+            "Deslizamento e fade ao trocar telas, abrir modais, avisos e alternar tema.",
+            "Slide and fade transitions for pages, modals, toasts, and theme switches.",
+            "切换页面、弹窗、通知条及主题时的平滑滑动与淡入淡出。",
+        )
+    }
+    pub const fn perf_feat_microinteractions(&self) -> &'static str {
+        self.tr(
+            "Microinterações e física de molas",
+            "Spring Microinteractions",
+            "弹簧微交互动效",
+        )
+    }
+    pub const fn perf_feat_microinteractions_desc(&self) -> &'static str {
+        self.tr(
+            "Animações por mola em botões, interruptores, abas, badges e indicador lateral.",
+            "Spring animations on buttons, toggles, tabs, badges, and sidebar indicator.",
+            "按钮、开关、标签页、徽章和侧边栏指示条的弹簧物理动效。",
+        )
+    }
+    pub const fn perf_feat_card_shadows(&self) -> &'static str {
+        self.tr(
+            "Sombras dinâmicas e elevação de cards",
+            "Dynamic Card Shadows & Elevation",
+            "卡片动态阴影与悬浮效果",
+        )
+    }
+    pub const fn perf_feat_card_shadows_desc(&self) -> &'static str {
+        self.tr(
+            "Sombras suaves e micro-escala ao passar o mouse sobre cards e modais.",
+            "Soft dynamic shadows and subtle hover elevation on cards and modals.",
+            "悬停卡片与弹窗时渲染动态柔和阴影与轻微浮起缩放。",
+        )
+    }
+    pub const fn perf_feat_activity_animations(&self) -> &'static str {
+        self.tr(
+            "Animações contínuas de atividade",
+            "Continuous Activity Animations",
+            "持续加载与活动动效",
+        )
+    }
+    pub const fn perf_feat_activity_animations_desc(&self) -> &'static str {
+        self.tr(
+            "Anéis giratórios, brilho deslizante em barras de progresso e pulso de scan.",
+            "Spinners, progress bar shimmer sweeps, and scanning status pulses.",
+            "加载旋转环、进度条流光扫动与扫描脉冲指示效果。",
+        )
     }
     pub const fn sec_automation(&self) -> &'static str {
         self.tr(
@@ -805,6 +979,36 @@ mod tests {
             en.history_subtitle(),
             en.settings_title(),
             en.settings_subtitle(),
+            en.sec_performance(),
+            en.sec_performance_subtitle(),
+            en.perf_mode_label(),
+            en.perf_mode_full(),
+            en.perf_mode_full_desc(),
+            en.perf_mode_balanced(),
+            en.perf_mode_balanced_desc(),
+            en.perf_mode_performance(),
+            en.perf_mode_performance_desc(),
+            en.perf_mode_custom(),
+            en.perf_features_heading(),
+            en.perf_impact_high(),
+            en.perf_impact_medium(),
+            en.perf_impact_low(),
+            en.perf_requires_gpu_backdrop(),
+            en.perf_os_reduced_motion_note(),
+            en.perf_feat_gpu_backdrop(),
+            en.perf_feat_gpu_backdrop_desc(),
+            en.perf_feat_particles(),
+            en.perf_feat_particles_desc(),
+            en.perf_feat_pointer_light(),
+            en.perf_feat_pointer_light_desc(),
+            en.perf_feat_page_transitions(),
+            en.perf_feat_page_transitions_desc(),
+            en.perf_feat_microinteractions(),
+            en.perf_feat_microinteractions_desc(),
+            en.perf_feat_card_shadows(),
+            en.perf_feat_card_shadows_desc(),
+            en.perf_feat_activity_animations(),
+            en.perf_feat_activity_animations_desc(),
             en.about_title(),
             en.about_desc(),
             en.about_security_body(),
@@ -850,6 +1054,36 @@ mod tests {
             zh.history_subtitle(),
             zh.settings_title(),
             zh.settings_subtitle(),
+            zh.sec_performance(),
+            zh.sec_performance_subtitle(),
+            zh.perf_mode_label(),
+            zh.perf_mode_full(),
+            zh.perf_mode_full_desc(),
+            zh.perf_mode_balanced(),
+            zh.perf_mode_balanced_desc(),
+            zh.perf_mode_performance(),
+            zh.perf_mode_performance_desc(),
+            zh.perf_mode_custom(),
+            zh.perf_features_heading(),
+            zh.perf_impact_high(),
+            zh.perf_impact_medium(),
+            zh.perf_impact_low(),
+            zh.perf_requires_gpu_backdrop(),
+            zh.perf_os_reduced_motion_note(),
+            zh.perf_feat_gpu_backdrop(),
+            zh.perf_feat_gpu_backdrop_desc(),
+            zh.perf_feat_particles(),
+            zh.perf_feat_particles_desc(),
+            zh.perf_feat_pointer_light(),
+            zh.perf_feat_pointer_light_desc(),
+            zh.perf_feat_page_transitions(),
+            zh.perf_feat_page_transitions_desc(),
+            zh.perf_feat_microinteractions(),
+            zh.perf_feat_microinteractions_desc(),
+            zh.perf_feat_card_shadows(),
+            zh.perf_feat_card_shadows_desc(),
+            zh.perf_feat_activity_animations(),
+            zh.perf_feat_activity_animations_desc(),
             zh.about_title(),
             zh.about_desc(),
             zh.about_security_body(),

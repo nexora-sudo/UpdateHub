@@ -22,6 +22,8 @@ pub struct UpdatesViewState {
     pub selected_ids: HashSet<String>,
     pub expanded_logs: HashSet<String>,
     pub show_ignored: bool,
+    /// Caches joined log text per `app_id` + line count to avoid per-frame `Vec::join` allocations.
+    joined_logs: HashMap<String, (usize, String)>,
 }
 
 /// Actions triggered by user interactions on the Updates page.
@@ -84,11 +86,13 @@ pub fn show_updates(
         .filter(|u| state.show_ignored || !u.is_ignored)
         .collect();
 
-    // Prune stale selections
-    let valid_ids: HashSet<&str> = visible_updates.iter().map(|u| u.app_id.as_str()).collect();
-    state
-        .selected_ids
-        .retain(|id| valid_ids.contains(id.as_str()));
+    // Prune stale selections only when at least one item is selected
+    if !state.selected_ids.is_empty() {
+        let valid_ids: HashSet<&str> = visible_updates.iter().map(|u| u.app_id.as_str()).collect();
+        state
+            .selected_ids
+            .retain(|id| valid_ids.contains(id.as_str()));
+    }
 
     let active_count = progress_map
         .values()
@@ -218,11 +222,16 @@ pub fn show_updates(
 
     ui.add_space(14.0);
 
-    let pending_id_set: HashSet<&str> = visible_updates.iter().map(|u| u.app_id.as_str()).collect();
-    let recent_completed: Vec<&UpdateProgress> = progress_map
-        .values()
-        .filter(|p| !pending_id_set.contains(p.app_id.as_str()))
-        .collect();
+    let recent_completed: Vec<&UpdateProgress> = if progress_map.is_empty() {
+        Vec::new()
+    } else {
+        let pending_id_set: HashSet<&str> =
+            visible_updates.iter().map(|u| u.app_id.as_str()).collect();
+        progress_map
+            .values()
+            .filter(|p| !pending_id_set.contains(p.app_id.as_str()))
+            .collect()
+    };
 
     if visible_updates.is_empty() && recent_completed.is_empty() {
         empty_state_card(
@@ -429,6 +438,7 @@ pub fn show_updates(
                             palette,
                             p,
                             state.expanded_logs.contains(&upd.app_id),
+                            &mut state.joined_logs,
                         );
                     }
                 });
@@ -499,6 +509,7 @@ pub fn show_updates(
                             palette,
                             p,
                             state.expanded_logs.contains(&p.app_id),
+                            &mut state.joined_logs,
                         );
                     });
                     ui.add_space(6.0);
@@ -509,7 +520,13 @@ pub fn show_updates(
     actions
 }
 
-fn render_progress_details(ui: &mut Ui, palette: Palette, p: &UpdateProgress, log_expanded: bool) {
+fn render_progress_details(
+    ui: &mut Ui,
+    palette: Palette,
+    p: &UpdateProgress,
+    log_expanded: bool,
+    joined_logs: &mut HashMap<String, (usize, String)>,
+) {
     if p.status.is_active() {
         ui.add_space(8.0);
         fluent_progress_bar(ui, palette, p.progress_fraction, palette.accent);
@@ -534,6 +551,15 @@ fn render_progress_details(ui: &mut Ui, palette: Palette, p: &UpdateProgress, lo
     }
 
     if log_expanded && !p.log_lines.is_empty() {
+        let entry = joined_logs
+            .entry(p.app_id.clone())
+            .or_insert_with(|| (0, String::new()));
+        if entry.0 != p.log_lines.len() {
+            entry.1 = p.log_lines.join("\n");
+            entry.0 = p.log_lines.len();
+        }
+        let cached_text = entry.1.as_str();
+
         ui.add_space(8.0);
         Frame::new()
             .fill(palette.bg_input)
@@ -543,14 +569,13 @@ fn render_progress_details(ui: &mut Ui, palette: Palette, p: &UpdateProgress, lo
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ScrollArea::vertical()
-                    .id_salt(format!("log_viewer_{}", p.app_id))
+                    .id_salt(("log_viewer", &p.app_id))
                     .max_height(140.0)
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
-                        let text = p.log_lines.join("\n");
                         ui.add(
                             egui::Label::new(
-                                RichText::new(text)
+                                RichText::new(cached_text)
                                     .monospace()
                                     .size(11.5)
                                     .color(palette.text_secondary),

@@ -42,7 +42,8 @@ fn main() -> Result<()> {
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
-            .worker_threads(4)
+            .worker_threads(2)
+            .max_blocking_threads(4)
             .thread_name("updatehub-async")
             .build()
             .context("Failed to initialize Tokio multi-thread runtime")?,
@@ -60,6 +61,10 @@ fn main() -> Result<()> {
         I18n::new(settings.language).app_tagline()
     );
 
+    // Decode the embedded PNG brand icon once and reuse it for both the window icon and GPU texture.
+    let window_icon = Arc::new(generate_window_icon());
+    let icon_for_app = Arc::clone(&window_icon);
+
     let native_options = NativeOptions {
         renderer: Renderer::Wgpu,
         wgpu_options,
@@ -67,7 +72,7 @@ fn main() -> Result<()> {
             .with_title(window_title)
             .with_inner_size([1220.0, 760.0])
             .with_min_inner_size([920.0, 600.0])
-            .with_icon(Arc::new(generate_window_icon())),
+            .with_icon(window_icon),
         ..Default::default()
     };
 
@@ -75,7 +80,15 @@ fn main() -> Result<()> {
     let run_res = eframe::run_native(
         updatehub::APP_NAME,
         native_options,
-        Box::new(move |cc| Ok(Box::new(UpdateHubApp::new(cc, rt_for_app, db, settings)))),
+        Box::new(move |cc| {
+            Ok(Box::new(UpdateHubApp::with_window_icon(
+                cc,
+                rt_for_app,
+                db,
+                settings,
+                Some(icon_for_app),
+            )))
+        }),
     );
 
     if let Err(err) = run_res {

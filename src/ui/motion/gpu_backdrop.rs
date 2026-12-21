@@ -20,10 +20,12 @@ pub struct BackdropUniforms {
     pub pointer_uv: [f32; 2],
     pub aspect_ratio: f32,
     pub reduced_motion: bool,
+    pub animate_orbs: bool,
     pub canvas_color: Color32,
     pub accent_color: Color32,
     pub secondary_color: Color32,
     pub particle_intensity: f32,
+    pub pointer_light_intensity: f32,
 }
 
 impl BackdropUniforms {
@@ -53,11 +55,27 @@ impl BackdropUniforms {
             pointer_uv,
             aspect_ratio,
             reduced_motion,
+            animate_orbs: !reduced_motion,
             canvas_color: palette.bg_canvas,
             accent_color: palette.accent,
             secondary_color,
             particle_intensity: if reduced_motion { 0.0 } else { 0.85 },
+            pointer_light_intensity: if reduced_motion { 0.0 } else { 1.0 },
         }
+    }
+
+    /// Applies granular performance feature intensities for particles, cursor light, and orb drift.
+    #[inline]
+    pub fn with_effects(
+        mut self,
+        particle_intensity: f32,
+        pointer_light_intensity: f32,
+        animate_orbs: bool,
+    ) -> Self {
+        self.particle_intensity = particle_intensity.clamp(0.0, 1.0);
+        self.pointer_light_intensity = pointer_light_intensity.clamp(0.0, 1.0);
+        self.animate_orbs = animate_orbs && !self.reduced_motion;
+        self
     }
 
     /// Serializes the uniform struct to an 80-byte little-endian array matching WGSL `vec4<f32>` layout.
@@ -72,6 +90,11 @@ impl BackdropUniforms {
         let canvas = rgb(self.canvas_color);
         let accent = rgb(self.accent_color);
         let secondary = rgb(self.secondary_color);
+        let orb_motion = if self.animate_orbs && !self.reduced_motion {
+            1.0
+        } else {
+            0.0
+        };
 
         let floats: [f32; 20] = [
             // params
@@ -84,21 +107,21 @@ impl BackdropUniforms {
             self.pointer_uv[1],
             self.aspect_ratio,
             if is_srgb { 1.0 } else { 0.0 },
-            // canvas_color
+            // canvas_color + orb_motion
             canvas[0],
             canvas[1],
             canvas[2],
-            if self.reduced_motion { 1.0 } else { 0.0 },
-            // accent_color
+            orb_motion,
+            // accent_color + particle_intensity
             accent[0],
             accent[1],
             accent[2],
             self.particle_intensity,
-            // secondary_color
+            // secondary_color + pointer_light_intensity
             secondary[0],
             secondary[1],
             secondary[2],
-            0.0,
+            self.pointer_light_intensity,
         ];
 
         let mut bytes = [0u8; 80];
@@ -115,6 +138,7 @@ struct BackdropPipeline {
     bind_group: wgpu::BindGroup,
     uniform_buffer: wgpu::Buffer,
     is_srgb: bool,
+    last_uniform_bytes: Option<[u8; 80]>,
 }
 
 /// Initializes and registers the WGSL ambient backdrop pipeline onto `egui_wgpu`'s `RenderState`.
@@ -212,6 +236,7 @@ pub fn init_gpu_backdrop(render_state: Option<&RenderState>) -> bool {
             bind_group,
             uniform_buffer,
             is_srgb,
+            last_uniform_bytes: None,
         });
 
     info!(
@@ -234,9 +259,12 @@ impl egui_wgpu::CallbackTrait for BackdropCallback {
         _egui_encoder: &mut wgpu::CommandEncoder,
         callback_resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if let Some(res) = callback_resources.get::<BackdropPipeline>() {
+        if let Some(res) = callback_resources.get_mut::<BackdropPipeline>() {
             let bytes = self.uniforms.to_wgsl_bytes(res.is_srgb);
-            queue.write_buffer(&res.uniform_buffer, 0, &bytes);
+            if res.last_uniform_bytes.as_ref() != Some(&bytes) {
+                queue.write_buffer(&res.uniform_buffer, 0, &bytes);
+                res.last_uniform_bytes = Some(bytes);
+            }
         }
         Vec::new()
     }

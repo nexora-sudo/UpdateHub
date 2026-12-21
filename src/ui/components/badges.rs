@@ -1,7 +1,9 @@
 //! Pill badges, version tags, and semantic status chips with subtle state-change transitions.
 
 use crate::core::models::{UpdateOutcome, UpdateStatus};
-use crate::ui::motion::{animate_badge_pop, current_motion_frame, lerp, scale_around};
+use crate::ui::motion::{
+    animate_badge_pop, current_motion_frame, lerp, request_continuous_animation, scale_around,
+};
 use crate::ui::theme::Palette;
 use crate::utils::i18n::I18n;
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui, Vec2};
@@ -9,6 +11,19 @@ use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui, Vec2};
 /// Renders a rounded pill badge with semantic foreground, subtle fill,
 /// and a smooth micro-pop whenever its label changes.
 pub fn pill_badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
+    let motion = current_motion_frame(ui.ctx());
+    if !motion.allow_microinteractions() {
+        Frame::new()
+            .fill(bg)
+            .stroke(Stroke::new(1.0, fg.gamma_multiply(0.35)))
+            .corner_radius(CornerRadius::same(20))
+            .inner_margin(Margin::symmetric(9, 3))
+            .show(ui, |ui| {
+                ui.label(RichText::new(text).size(11.5).strong().color(fg));
+            });
+        return;
+    }
+
     let badge_id = ui.next_auto_id();
     let pop = animate_badge_pop(ui.ctx(), badge_id, text);
     let scale = lerp(0.90, 1.0, pop);
@@ -34,7 +49,7 @@ pub fn pill_badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
             ui.ctx().data_mut(|d| d.insert_temp(badge_id, r));
         }
     } else {
-        let resp = Frame::new()
+        Frame::new()
             .fill(bg)
             .stroke(Stroke::new(1.0, fg.gamma_multiply(0.35)))
             .corner_radius(CornerRadius::same(20))
@@ -42,8 +57,6 @@ pub fn pill_badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
             .show(ui, |ui| {
                 ui.label(RichText::new(text).size(11.5).strong().color(fg));
             });
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(badge_id, resp.response.rect));
     }
 }
 
@@ -93,10 +106,10 @@ pub fn update_status_badge(ui: &mut Ui, palette: Palette, status: UpdateStatus, 
 
     if pulse_active {
         let motion = current_motion_frame(ui.ctx());
-        let pulse = if motion.reduced_motion {
+        let pulse = if !motion.allow_activity_animations() {
             0.5
         } else {
-            ui.ctx().request_repaint();
+            request_continuous_animation(ui.ctx());
             0.5 + 0.5 * (ui.input(|i| i.time) as f32 * 3.2).sin()
         };
         let animated_stroke = fg.gamma_multiply(lerp(0.35, 0.85, pulse));

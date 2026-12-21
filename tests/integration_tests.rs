@@ -518,3 +518,141 @@ fn motion_engine_handles_page_transitions_modals_reduced_motion_and_gpu_uniforms
     assert_eq!(light_u.particle_intensity, 0.0);
     assert!(dark_u.particle_intensity > 0.5);
 }
+
+#[test]
+fn performance_settings_presets_persistence_and_motion_effects() {
+    use updatehub::core::models::{PerformanceMode, PerformanceSettings};
+    use updatehub::ui::components::sidebar::NavPage;
+    use updatehub::ui::motion::{AnimationManager, BackdropUniforms, animate_hover_and_press};
+    use updatehub::ui::theme::Palette;
+
+    // 1. Version remains strictly 1.2.0-experimental
+    assert_eq!(updatehub::APP_VERSION, "1.2.0-experimental");
+
+    // 2. Presets and automatic mode detection
+    let full = PerformanceSettings::default();
+    assert_eq!(full, PerformanceSettings::full());
+    assert_eq!(full.detected_mode(), PerformanceMode::Full);
+
+    let balanced = PerformanceSettings::balanced();
+    assert_eq!(balanced.detected_mode(), PerformanceMode::Balanced);
+    assert!(balanced.gpu_backdrop);
+    assert!(!balanced.background_particles);
+    assert!(!balanced.pointer_ambient_light);
+    assert!(balanced.page_transitions);
+    assert!(balanced.widget_microinteractions);
+    assert!(!balanced.card_elevation_shadows);
+    assert!(balanced.activity_animations);
+
+    let perf = PerformanceSettings::performance();
+    assert_eq!(perf.detected_mode(), PerformanceMode::Performance);
+    assert!(!perf.gpu_backdrop);
+    assert!(!perf.page_transitions);
+    assert!(!perf.widget_microinteractions);
+    assert!(!perf.card_elevation_shadows);
+    assert!(!perf.activity_animations);
+
+    // Independent toggle produces Custom mode
+    let mut custom = full;
+    custom.background_particles = false;
+    assert_eq!(custom.detected_mode(), PerformanceMode::Custom);
+
+    // Effective normalization: disabling gpu_backdrop plus all non-GPU toggles resolves to Performance
+    let effectively_perf = PerformanceSettings {
+        gpu_backdrop: false,
+        background_particles: true,
+        pointer_ambient_light: true,
+        page_transitions: false,
+        widget_microinteractions: false,
+        card_elevation_shadows: false,
+        activity_animations: false,
+    };
+    assert!(!effectively_perf.effective_particles());
+    assert!(!effectively_perf.effective_pointer_light());
+    assert_eq!(
+        effectively_perf.detected_mode(),
+        PerformanceMode::Performance
+    );
+
+    // 3. Cross-restart SQLite persistence for presets & custom combinations
+    let dir = tempdir().expect("temp dir");
+    let db_path = dir.path().join("perf_settings.db");
+    let custom_combo = PerformanceSettings {
+        gpu_backdrop: true,
+        background_particles: false,
+        pointer_ambient_light: true,
+        page_transitions: false,
+        widget_microinteractions: true,
+        card_elevation_shadows: false,
+        activity_animations: false,
+    };
+    {
+        let db = Database::open(&db_path).expect("open db");
+        let settings = AppSettings {
+            performance: custom_combo,
+            ..Default::default()
+        };
+        db.save_settings(&settings).expect("save custom perf");
+    }
+    {
+        let reopened = Database::open(&db_path).expect("reopen db");
+        let loaded = reopened.load_settings().expect("load custom perf");
+        assert_eq!(loaded.performance, custom_combo);
+        assert_eq!(loaded.performance.detected_mode(), PerformanceMode::Custom);
+
+        let perf_settings = AppSettings {
+            performance: PerformanceSettings::performance(),
+            ..loaded
+        };
+        reopened
+            .save_settings(&perf_settings)
+            .expect("save performance preset");
+    }
+    {
+        let reopened = Database::open(&db_path).expect("reopen db second time");
+        let loaded = reopened.load_settings().expect("load performance preset");
+        assert_eq!(loaded.performance, PerformanceSettings::performance());
+        assert_eq!(
+            loaded.performance.detected_mode(),
+            PerformanceMode::Performance
+        );
+    }
+
+    // 4. Real runtime effect in AnimationManager & WGSL uniform encoding
+    let ctx = egui::Context::default();
+    let mut mgr = AnimationManager::with_performance(true, false, balanced);
+    assert!(mgr.should_render_gpu_backdrop());
+    assert_eq!(mgr.effective_particle_intensity(), 0.0);
+    assert_eq!(mgr.effective_pointer_light_intensity(), 0.0);
+    assert!(!mgr.effective_card_shadows());
+    assert!(mgr.effective_page_transitions());
+    assert!(mgr.effective_microinteractions());
+
+    // Immediately switch to Performance mode at runtime: all heavy effects turn off without restart
+    mgr.set_performance(PerformanceSettings::performance(), &ctx);
+    mgr.begin_frame_borrowed(&ctx, NavPage::Settings, true, true, true, false, None, true);
+    assert!(!mgr.should_render_gpu_backdrop());
+    assert!(!mgr.page.is_active());
+    assert!((mgr.page.opacity() - 1.0).abs() < 1e-4);
+    assert!((mgr.self_update_modal.opacity() - 1.0).abs() < 1e-4);
+    assert!(!mgr.has_active_animations());
+
+    // Microinteractions off snaps hover/press cleanly
+    let (h, p) = animate_hover_and_press(&ctx, egui::Id::unique("perf_btn"), true, false);
+    assert_eq!(h, 1.0);
+    assert_eq!(p, 0.0);
+
+    // WGSL uniform serialization reflects independent particle/pointer/orb toggles
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 720.0));
+    let u_balanced =
+        BackdropUniforms::from_palette(Palette::DARK, 3.5, 1.0, 0.0, 0.0, [0.5, 0.5], rect, false)
+            .with_effects(0.0, 0.0, false);
+    let bytes = u_balanced.to_wgsl_bytes(false);
+    assert_eq!(bytes.len(), 80);
+    let orb_motion = f32::from_le_bytes(bytes[44..48].try_into().unwrap());
+    let particle_w = f32::from_le_bytes(bytes[60..64].try_into().unwrap());
+    let pointer_w = f32::from_le_bytes(bytes[76..80].try_into().unwrap());
+    assert_eq!(orb_motion, 0.0);
+    assert_eq!(particle_w, 0.0);
+    assert_eq!(pointer_w, 0.0);
+}
